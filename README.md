@@ -9,14 +9,14 @@ in the structure viewer next to the conversation.
 ## Download
 
 Ready-to-run packages (each bundles its own Python runtime, the MASON tools, the agent
-front end and the structure viewer; only access to a language model is required) are on the
+front end and the structure viewer) are on the
 [Releases](https://github.com/zxy-boop/MASON/releases) page:
 
 | Platform | File |
 |---|---|
-| macOS (Apple Silicon) | `MASON-1.0.3-macos-arm64.dmg` |
-| Windows 10/11 (x64), portable | `MASON-1.0.3-windows-x64.zip` |
-| Linux (x64) | `MASON-1.0.3-linux-x64.tar.gz` |
+| macOS (Apple Silicon) | `MASON-1.0.4-macos-arm64.dmg` |
+| Windows 10/11 (x64), portable | `MASON-1.0.4-windows-x64.zip` |
+| Linux (x64) | `MASON-1.0.4-linux-x64.tar.gz` |
 
 SHA-256 checksums are listed in `SHA256SUMS.txt` attached to each release.
 
@@ -53,6 +53,12 @@ See [CITATION.cff](CITATION.cff) for a machine-readable citation.
 ## License
 
 MASON is released under the [MIT License](LICENSE).
+
+## Changes in 1.0.4
+
+The viewer and PNG export now use the same bundled 3Dmol.js ball-and-stick style.
+Choose **Settings → Save PNG** to keep the current view. Automated PNG export
+uses local Chrome, Edge or Chromium. See the [export guide](docs/README.md#png-export).
 
 ## Changes in 1.0.3
 

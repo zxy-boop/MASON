@@ -1,17 +1,62 @@
-"""Lightweight structure visualization (BACKENDS.md §9).
-
-Two light outputs, zero new dependencies:
-  PNG  — ASE's native writer (matplotlib Agg, headless): for multimodal agents.
-  HTML — self-contained page loading 3Dmol.js from CDN: interactive, for humans.
-"""
+"""Interactive and static ball-and-stick views using the same 3Dmol.js style."""
 
 from __future__ import annotations
 
-import os
-import re
 from pathlib import Path
 
 from pymatgen.core import Structure
+
+_STYLE = """
+  // 3Dmol's built-in CIF bond detection uses a tight covalent-radius cutoff
+  // that drops longer heavy-element bonds (e.g. Bi-Se ~3.0 Å in layered
+  // Bi2Se3). Recompute connectivity from the drawn atoms with a per-element
+  // covalent radius table + tolerance so such bonds are shown. Tolerance is
+  // user-adjustable (legend slider, ATOMKIT-style) — layered/vdW systems may
+  // want a looser or tighter cutoff.
+  function rebond(TOL) {
+    const R = {H:0.31,Li:1.28,Be:0.96,B:0.84,C:0.76,N:0.71,O:0.66,F:0.57,
+      Na:1.66,Mg:1.41,Al:1.21,Si:1.11,P:1.07,S:1.05,Cl:1.02,K:2.03,Ca:1.76,
+      Sc:1.70,Ti:1.60,V:1.53,Cr:1.39,Mn:1.39,Fe:1.32,Co:1.26,Ni:1.24,Cu:1.32,
+      Zn:1.22,Ga:1.22,Ge:1.20,As:1.19,Se:1.20,Br:1.20,Rb:2.20,Sr:1.95,Y:1.90,
+      Zr:1.75,Nb:1.64,Mo:1.54,Tc:1.47,Ru:1.46,Rh:1.42,Pd:1.39,Ag:1.45,Cd:1.44,
+      In:1.42,Sn:1.39,Sb:1.39,Te:1.38,I:1.39,Cs:2.44,Ba:2.15,La:2.07,Ce:2.04,
+      Hf:1.75,Ta:1.70,W:1.62,Re:1.51,Os:1.44,Ir:1.41,Pt:1.36,Au:1.36,Hg:1.32,
+      Tl:1.45,Pb:1.46,Bi:1.48,Po:1.40,Th:2.06,U:1.96};
+    const DEF = 1.5;
+    const at = model.selectedAtoms({});
+    const size = 2 * Math.max(DEF, ...Object.values(R)) * TOL;
+    const bins = new Map();
+    at.forEach(a => { a.bonds = []; a.bondOrder = []; });
+    for (const a of at) {
+      const [x,y,z] = [a.x,a.y,a.z].map(v => Math.floor(v/size));
+      for (let i=x-1; i<=x+1; i++)
+        for (let j=y-1; j<=y+1; j++)
+          for (let k=z-1; k<=z+1; k++) {
+            for (const b of bins.get([i,j,k].join(",")) || []) {
+              const d2 = (a.x-b.x)**2 + (a.y-b.y)**2 + (a.z-b.z)**2;
+              const cut = ((R[a.elem] || DEF) + (R[b.elem] || DEF)) * TOL;
+              if (d2 > 0.16 && d2 < cut*cut) {
+                a.bonds.push(b.index); a.bondOrder.push(1);
+                b.bonds.push(a.index); b.bondOrder.push(1);
+              }
+            }
+          }
+      const key = [x,y,z].join(",");
+      if (!bins.has(key)) bins.set(key, []);
+      bins.get(key).push(a);
+    }
+  }
+  // 3Dmol's defaultColors palette has no entry for many elements (Bi, Se,
+  // ...) so they collapse to one magenta fallback. Use the Jmol scheme,
+  // which colors the full periodic table distinctly, for spheres, sticks,
+  // and the legend below.
+  const CSCHEME = ($3Dmol.elementColors.Jmol) ? "Jmol" : "default";
+  function styleModel(tolerance) {
+    rebond(tolerance);
+    viewer.setStyle({}, {sphere: {scale: 0.35, colorscheme: CSCHEME},
+                       stick: {radius: 0.12, colorscheme: CSCHEME}});
+  }
+"""
 
 _HTML_TEMPLATE = """<!doctype html>
 <html>
@@ -63,45 +108,8 @@ if (typeof $3Dmol === "undefined") {{
 }} else {{
   const viewer = $3Dmol.createViewer("view", {{backgroundColor: "white"}});
   const model = viewer.addModel(cif, "cif");
-  // 3Dmol's built-in CIF bond detection uses a tight covalent-radius cutoff
-  // that drops longer heavy-element bonds (e.g. Bi-Se ~3.0 Å in layered
-  // Bi2Se3). Recompute connectivity from the drawn atoms with a per-element
-  // covalent radius table + tolerance so such bonds are shown. Tolerance is
-  // user-adjustable (legend slider, ATOMKIT-style) — layered/vdW systems may
-  // want a looser or tighter cutoff.
-  function rebond(TOL) {{
-    const R = {{H:0.31,Li:1.28,Be:0.96,B:0.84,C:0.76,N:0.71,O:0.66,F:0.57,
-      Na:1.66,Mg:1.41,Al:1.21,Si:1.11,P:1.07,S:1.05,Cl:1.02,K:2.03,Ca:1.76,
-      Sc:1.70,Ti:1.60,V:1.53,Cr:1.39,Mn:1.39,Fe:1.32,Co:1.26,Ni:1.24,Cu:1.32,
-      Zn:1.22,Ga:1.22,Ge:1.20,As:1.19,Se:1.20,Br:1.20,Rb:2.20,Sr:1.95,Y:1.90,
-      Zr:1.75,Nb:1.64,Mo:1.54,Tc:1.47,Ru:1.46,Rh:1.42,Pd:1.39,Ag:1.45,Cd:1.44,
-      In:1.42,Sn:1.39,Sb:1.39,Te:1.38,I:1.39,Cs:2.44,Ba:2.15,La:2.07,Ce:2.04,
-      Hf:1.75,Ta:1.70,W:1.62,Re:1.51,Os:1.44,Ir:1.41,Pt:1.36,Au:1.36,Hg:1.32,
-      Tl:1.45,Pb:1.46,Bi:1.48,Po:1.40,Th:2.06,U:1.96}};
-    const DEF = 1.5;
-    const at = model.selectedAtoms({{}});
-    if (at.length > 2500) return;  // guard O(n^2) on huge cells
-    at.forEach(a => {{ a.bonds = []; a.bondOrder = []; }});
-    for (let i = 0; i < at.length; i++) {{
-      for (let j = i + 1; j < at.length; j++) {{
-        const dx = at[i].x - at[j].x, dy = at[i].y - at[j].y, dz = at[i].z - at[j].z;
-        const d2 = dx*dx + dy*dy + dz*dz;
-        const cut = ((R[at[i].elem] || DEF) + (R[at[j].elem] || DEF)) * TOL;
-        if (d2 > 0.16 && d2 < cut*cut) {{
-          at[i].bonds.push(at[j].index); at[i].bondOrder.push(1);
-          at[j].bonds.push(at[i].index); at[j].bondOrder.push(1);
-        }}
-      }}
-    }}
-  }}
-  rebond(1.30);
-  // 3Dmol's defaultColors palette has no entry for many elements (Bi, Se,
-  // ...) so they collapse to one magenta fallback. Use the Jmol scheme,
-  // which colors the full periodic table distinctly, for spheres, sticks,
-  // and the legend below.
-  const CSCHEME = ($3Dmol.elementColors.Jmol) ? "Jmol" : "default";
-  viewer.setStyle({{}}, {{sphere: {{scale: 0.35, colorscheme: CSCHEME}},
-                       stick: {{radius: 0.12, colorscheme: CSCHEME}}}});
+  {style}
+  styleModel(1.30);
   // cell box only — the a/b/c triad lives in the corner compass (VESTA-style),
   // not drawn on the lattice
   viewer.addUnitCell(model, {{box: {{color: "#555"}},
@@ -162,6 +170,16 @@ if (typeof $3Dmol === "undefined") {{
     lgbtn.style.display = "";
   }});
   legend.appendChild(lgclose);
+  const savePNG = document.createElement("button");
+  savePNG.textContent = "Save PNG";
+  savePNG.addEventListener("click", () => {{
+    viewer.render();
+    const link = document.createElement("a");
+    link.download = document.title + ".png";
+    link.href = viewer.pngURI();
+    link.click();
+  }});
+  legend.appendChild(savePNG);
   lgbtn.addEventListener("click", () => {{
     legend.classList.add("open");
     lgbtn.style.display = "none";
@@ -199,9 +217,7 @@ if (typeof $3Dmol === "undefined") {{
   document.getElementById("bondtol").addEventListener("input", e => {{
     const tol = parseFloat(e.target.value);
     document.getElementById("bondtolv").textContent = tol.toFixed(2);
-    rebond(tol);
-    viewer.setStyle({{}}, {{sphere: {{scale: 0.35, colorscheme: CSCHEME}},
-                         stick: {{radius: 0.12, colorscheme: CSCHEME}}}});
+    styleModel(tol);
     viewer.render();
   }});
 
@@ -363,24 +379,13 @@ if (typeof $3Dmol === "undefined") {{
 def render_png(
     structure: Structure,
     path: str | Path,
-    rotation: str = "10x,-80y",
+    rotation: str = "-30z,-86x",
     repeat: tuple[int, int, int] = (1, 1, 1),
-    scale: int = 60,
+    bond_tolerance: float = 1.10,
 ) -> Path:
-    """Static PNG via ASE's writer (headless). `rotation` e.g. '10x,-80y'; `repeat`
-    tiles the cell for visual context without touching the structure itself."""
-    os.environ.setdefault("MPLBACKEND", "Agg")
-    import ase.io
-    from pymatgen.io.ase import AseAtomsAdaptor
-
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atoms = AseAtomsAdaptor.get_atoms(structure) * tuple(int(x) for x in repeat)
-    # format= must be explicit: ASE guesses by basename, so "POSCAR_x.png" would
-    # otherwise be routed to the VASP writer.
-    ase.io.write(str(path), atoms, format="png", rotation=rotation,
-                 show_unit_cell=2, scale=scale)
-    return path
+    """Render a parallel view without the cell box. Only the display copy is tiled."""
+    from .png import export
+    return export(structure, path, rotation, repeat, bond_tolerance, _STYLE)
 
 
 def _slab_display_lift(structure: Structure, lift: float = 1.0,
@@ -467,7 +472,7 @@ def render_html(structure: Structure, path: str | Path, title: str = "structure"
         el = site.specie.symbol
         nth[el] = nth.get(el, 0) + 1
         labels[f"{site.specie}{i}"] = f"{el}{nth[el]} · #{i+1}"
-    path.write_text(_HTML_TEMPLATE.format(title=title, cif=cif, lattice=lattice,
+    path.write_text(_HTML_TEMPLATE.format(style=_STYLE, title=title, cif=cif, lattice=lattice,
                                           site_labels=json.dumps(labels),
                                           counts=counts, lift=json.dumps(round(lift, 3)),
                                           script_url=script_url or CDN_3DMOL),

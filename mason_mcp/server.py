@@ -1561,14 +1561,16 @@ def convert_structure(input_path: str, output_path: str, fmt: str | None = None)
 def render_structure(
     input_path: str,
     fmt: str = "png",
-    rotation: str = "10x,-80y",
+    rotation: str = "-30z,-86x",
     repeat: list[int] | None = None,
     output_path: str | None = None,
+    bond_tolerance: Annotated[float, Field(ge=1.0, le=1.6)] = 1.10,
 ):
-    """Visualize a structure IN the conversation. fmt='png' returns the rendered
-    image inline (the model sees it directly — use this to self-check edits) and
-    also writes it next to the input. fmt='html' writes an interactive 3Dmol.js
-    page for humans. `repeat` (e.g. [2,2,1]) tiles the cell for visual context only."""
+    """Render a 3Dmol.js ball-and-stick view. PNG uses a local Chrome, Edge or Chromium
+    browser and returns the image inline. PNG rotation applies successive Cartesian rotations
+    in degrees (e.g. "-30z,-86x" for a slab or "" for a top view). bond_tolerance scales the
+    covalent radii cutoff for PNG. For an interactive view with adjustable bonds use fmt="html".
+    repeat tiles the display only, e.g. [2,2,1]."""
     from mcp.server.fastmcp import Image
 
     s = sio.load(input_path)
@@ -1577,9 +1579,9 @@ def render_structure(
         raise ValueError("repeat must contain three positive integers")
     if fmt == "png":
         out = Path(output_path) if output_path else p.with_suffix(".png")
-        srender.render_png(s, out, rotation=rotation,
+        srender.render_png(s, out, rotation=rotation, bond_tolerance=bond_tolerance,
                            repeat=tuple(repeat) if repeat else (1, 1, 1))
-        summary = {"op": "render_structure", "fmt": fmt,
+        summary = {"op": "render_structure", "fmt": fmt, "renderer": "3Dmol.js",
                    "artifact": str(out.resolve()), **sio.describe(s)}
         # viewer link for HUMANS (the workbench right pane) — without it the
         # agent only has a file path to show, which the chat UI can't linkify

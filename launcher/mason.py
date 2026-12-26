@@ -41,7 +41,7 @@ for _s in (sys.stdout, sys.stderr):
     try: _s.reconfigure(encoding="utf-8", errors="replace")
     except Exception: pass
 
-VERSION = "1.0.3"
+VERSION = "1.0.4"
 ROOT = Path(os.environ.get("MASON_HOME") or Path(__file__).resolve().parent.parent)
 WIN = platform.system() == "Windows"
 

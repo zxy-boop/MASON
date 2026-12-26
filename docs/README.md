@@ -5,8 +5,7 @@ language-model agent through the Model Context Protocol (MCP). You describe the 
 language; the agent calls the MASON tools step by step, every step is written to disk with a validation report,
 and the result opens in the structure viewer next to the conversation.
 
-Each package contains its own Python runtime, the MASON tools, the opencode agent and the viewer. Nothing else has
-to be installed. The only thing you provide is access to a language model.
+Each package contains its own Python runtime, the MASON tools, the opencode agent and the viewer. Connect your language model at first launch. Automated PNG export also needs a local Chromium-based browser.
 
 ---
 
@@ -14,10 +13,10 @@ to be installed. The only thing you provide is access to a language model.
 
 | Platform | File | Install |
 |---|---|---|
-| macOS (Apple Silicon) | `MASON-1.0.3-macos-arm64.dmg` | Open the dmg and drag **MASON.app** to Applications (or to any other folder). Start it from there, not from the mounted image. The app is not notarized: if macOS blocks the first launch, right-click → Open, or allow it under System Settings → Privacy & Security. |
-| Windows 10/11 (x64) | `MASON-1.0.3-windows-x64-setup.exe` | Run the installer and choose the installation folder (default `C:\Program Files\MASON`). It creates Start-menu entries (MASON, MASON --setup, README, Uninstall). |
-| Windows, portable | `MASON-1.0.3-windows-x64.zip` | Unzip into any folder and double-click **MASON.exe** (or **MASON.bat**). No installation, no registry entries. |
-| Linux (x64) | `MASON-1.0.3-linux-x64.tar.gz` | `tar xzf` the archive, then either run `./MASON` in place or `./install.sh [DIR]` to install to a folder of your choice (default `~/.local/opt/MASON`, adds a `MASON` command and a desktop entry). |
+| macOS (Apple Silicon) | `MASON-1.0.4-macos-arm64.dmg` | Open the dmg and drag **MASON.app** to Applications (or to any other folder). Start it from there, not from the mounted image. The app is not notarized: if macOS blocks the first launch, right-click → Open, or allow it under System Settings → Privacy & Security. |
+| Windows 10/11 (x64) | `MASON-1.0.4-windows-x64-setup.exe` | Run the installer and choose the installation folder (default `C:\Program Files\MASON`). It creates Start-menu entries (MASON, MASON --setup, README, Uninstall). |
+| Windows, portable | `MASON-1.0.4-windows-x64.zip` | Unzip into any folder and double-click **MASON.exe** (or **MASON.bat**). No installation, no registry entries. |
+| Linux (x64) | `MASON-1.0.4-linux-x64.tar.gz` | `tar xzf` the archive, then either run `./MASON` in place or `./install.sh [DIR]` to install to a folder of your choice (default `~/.local/opt/MASON`, adds a `MASON` command and a desktop entry). |
 
 The workbench opens in English. You can still describe structures in your preferred language.
 On Linux, use a dedicated installation folder. The installer keeps the previous installation in a sibling folder on upgrade and refuses to replace unrelated files.
@@ -177,3 +176,20 @@ All services listen on 127.0.0.1 only; nothing is reachable from other machines.
 `secrets.json` with owner-only permissions and are passed to the model provider and to the Materials Project only.
 The macOS app and the Windows executable are not code-signed; both operating systems therefore ask for
 confirmation on the first launch.
+
+## PNG export
+
+Rotate or zoom in the interactive viewer, then choose **Settings → Save PNG**.
+This saves the current canvas, including the cell and any labels. The controls stay out of the image.
+
+For a publication-style image, use `render_structure` with `fmt="png"`. The tool draws the
+specified atoms on white with parallel projection and no cell box, at 1600 × 960 pixels.
+The PNG and interactive views share 3Dmol.js, the Jmol colors and the ball-and-stick style.
+The default PNG rotation is `-30z,-86x` (a near-side view). Use an empty rotation for a top view.
+Use `repeat=[2,2,1]` to show more cells. These settings leave the input structure unchanged.
+The PNG bond tolerance defaults to 1.10. For CO on Pt(111), use 1.25 to show C–Pt contacts.
+These lines are visual distance cutoffs, not bond-order calculations.
+
+Automated export runs a local Chrome, Edge or Chromium browser in headless mode with WebGL.
+Set `MASON_BROWSER` to the browser executable if it is outside the usual locations.
+On a server without a browser, open the HTML view on your desktop and use **Save PNG**.
