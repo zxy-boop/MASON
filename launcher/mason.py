@@ -41,7 +41,7 @@ for _s in (sys.stdout, sys.stderr):
     try: _s.reconfigure(encoding="utf-8", errors="replace")
     except Exception: pass
 
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 ROOT = Path(os.environ.get("MASON_HOME") or Path(__file__).resolve().parent.parent)
 WIN = platform.system() == "Windows"
 
@@ -108,8 +108,9 @@ PROMPT = ("You are MASON, an assistant for building atomistic structures for fir
           "si_bulk.vasp, si_diamond_primitive.vasp, pt_bulk.vasp, cu_bulk.vasp, ni_bulk.vasp, SiC_3C_bulk.vasp, "
           "graphene.vasp and mos2_monolayer.vasp; use them when the user names one of these materials without a file. "
           "To obtain an exact number of atomic planes, e.g. a single layer of a layered material, pass n_layers to "
-          "generate_slab (MoS2 monolayer: n_layers=3; graphene from graphite: n_layers=1) instead of removing atoms "
-          "one by one. Do not call set_selective_dynamics with an empty selection.")
+          "generate_slab. Keep the selected top termination by default. Use layer_policy=tightest for complete "
+          "layer groups such as S-Mo-S. Confirm top and bottom species. For interfaces use film_planes and "
+          "substrate_planes for exact atomic planes. Use set_selective_dynamics with mode='clear' to release all constraints.")
 AGENT_TOOLS = {"bash": False, "write": False, "edit": False, "patch": False, "multiedit": False, "webfetch": False,
                "todowrite": False, "todoread": False, "read": False}
 
@@ -308,11 +309,11 @@ def prepare_workspace():
 
 def free_port(start, host="127.0.0.1", tries=50):
     """First free TCP port at or above `start`."""
-    for p in range(start, start + tries):
+    for p in range(start, min(start + tries, 65536)):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
             if not WIN: s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
-                s.bind((host, p)); return p
+                s.bind((host, p)); return s.getsockname()[1]
             except OSError:
                 continue
     raise RuntimeError(f"no free port between {start} and {start + tries}")
@@ -601,9 +602,11 @@ def run(port=DEFAULT_PORT):
         print("No configuration found; run MASON --setup first."); return 1
     # ports: the requested workbench port, opencode above it, the viewer at 8931 — each moved up if taken
     wb_port = free_port(port)
-    oc_port = free_port(wb_port + OPENCODE_OFFSET)
+    oc_port = free_port(wb_port + OPENCODE_OFFSET if wb_port <= 65535 - OPENCODE_OFFSET else DEFAULT_PORT)
     viewer_port = free_port(DEFAULT_VIEWER_PORT)
-    if wb_port != port:
+    while viewer_port in (wb_port, oc_port):
+        viewer_port = free_port(viewer_port + 1)
+    if port and wb_port != port:
         print(f"Port {port} is in use; using {wb_port} for the workbench instead.")
     # The MCP server must always come from THIS installation: the wizard may have run from another copy (e.g. a
     # mounted disk image), so refresh the interpreter path and the environment on every start.

@@ -10,19 +10,42 @@ Backend per BACKENDS.md:
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 
 import numpy as np
 from pymatgen.core import Lattice, Structure
 from pymatgen.core.surface import Slab, SlabGenerator
 from pymatgen.symmetry.analyzer import SpacegroupAnalyzer
 
+from .io import slab_layers as _z_layers, slab_normal
+
 MIN_VACUUM_A = 10.0  # 2D guard: below this VASP slab images interact
 
 
 # ---------------------------------------------------------------- supercell
+def _positive(**values):
+    for key, value in values.items():
+        if not math.isfinite(value) or value <= 0:
+            raise ValueError(f"{key} must be finite and positive")
+
+
+def _integers(values, name):
+    a = np.asarray(values)
+    if a.dtype.kind not in "iuf" or not np.isfinite(a).all() or not np.equal(a, np.floor(a)).all():
+        raise ValueError(f"{name} requires integers")
+    return a.astype(int)
+
+
+def _miller(values):
+    m = _integers(values, "miller")
+    if m.shape != (3,) or not m.any():
+        raise ValueError("miller must contain three integers, not all zero")
+    return tuple(m.tolist())
+
+
 def make_supercell(structure: Structure, scaling) -> tuple[Structure, dict]:
     """Supercell from a diagonal [na, nb, nc] or a full 3x3 integer matrix."""
-    m = np.array(scaling, dtype=int)
+    m = _integers(scaling, "scaling")
     if m.shape == (3,):
         m = np.diag(m)
     if m.shape != (3, 3):
@@ -63,21 +86,6 @@ def _standard_orientation(slab) -> Structure:
     return Structure(new_lattice, ortho.species, frac)
 
 
-def _z_layers(structure: Structure, tol: float = 0.5) -> list[list[int]]:
-    """Cluster atoms into z-layers: sorted by z, a gap > tol Å starts a new
-    layer (rumpling within a layer stays below tol for typical slabs)."""
-    order = sorted(range(len(structure)), key=lambda i: float(structure[i].coords[2]))
-    layers: list[list[int]] = []
-    prev_z = None
-    for i in order:
-        z = float(structure[i].coords[2])
-        if prev_z is None or z - prev_z > tol:
-            layers.append([])
-        layers[-1].append(i)
-        prev_z = z
-    return layers
-
-
 def generate_slab(
     bulk: Structure,
     miller: list[int],
@@ -90,6 +98,9 @@ def generate_slab(
     align: str = "bottom",
     fix_bottom_fraction: float = 0.5,
     n_layers: int | None = None,
+    layer_policy: str = "top",
+    fixed_bottom_layers: int | None = None,
+    repeat: list[int] | None = None,
 ) -> tuple[Structure, dict]:
     """Cut a slab from bulk. Enumerates all distinct terminations; picks `termination`.
     `n_layers`: keep only the top `n_layers` atomic planes (z-clustered, gap > 0.5 Å)
@@ -100,25 +111,37 @@ def generate_slab(
     `fix_bottom_fraction`: expert rule (bshao, 2026-07-15) — the bottom half of
     the slab's layers is frozen at bulk positions (selective dynamics F F F)
     so relaxations optimize only the surface side; 0.0 disables."""
-    miller_t = tuple(int(x) for x in miller)
-    if len(miller_t) != 3:
-        raise ValueError("miller must be three integers, e.g. [1, 1, 1]")
-    gen = SlabGenerator(
-        bulk,
-        miller_index=miller_t,
-        min_slab_size=float(min_slab_size),
-        min_vacuum_size=float(min_vacuum_size),
-        center_slab=center_slab,
-        in_unit_planes=in_unit_planes,
-    )
-    slabs = gen.get_slabs(symmetrize=symmetrize)
-    if not slabs:
-        raise ValueError(f"no valid slab terminations for miller={miller_t}")
-    if not 0 <= termination < len(slabs):
-        raise ValueError(f"termination={termination} out of range (found {len(slabs)})")
-    if align not in ("bottom", "center"):
-        raise ValueError('align must be "bottom" or "center"')
-    slab = slabs[termination]
+    miller_t = _miller(miller)
+    _positive(min_slab_size=min_slab_size, min_vacuum_size=min_vacuum_size)
+    if not 0 <= fix_bottom_fraction <= 1:
+        raise ValueError("fix_bottom_fraction must be in [0, 1]")
+    if layer_policy not in ("top", "tightest") or align not in ("center", "bottom"):
+        raise ValueError("layer_policy must be top or tightest and align must be center or bottom")
+    if fixed_bottom_layers is not None and not isinstance(fixed_bottom_layers, int):
+        raise ValueError("fixed_bottom_layers must be an integer")
+    if n_layers is not None and (n_layers < 1 or int(n_layers) != n_layers):
+        raise ValueError("n_layers must be a positive integer")
+    size = float(min_slab_size)
+    shift = None
+    for attempt in range(4):
+        gen = SlabGenerator(bulk.copy(), miller_index=miller_t, min_slab_size=size,
+                            min_vacuum_size=float(min_vacuum_size),
+                            center_slab=center_slab, in_unit_planes=in_unit_planes)
+        slabs = gen.get_slabs(symmetrize=symmetrize)
+        if not 0 <= termination < len(slabs):
+            raise ValueError(f"termination={termination} out of range (found {len(slabs)})")
+        slab = slabs[termination]
+        if shift is not None and not np.isclose(shift, slab.shift):
+            raise ValueError("termination order changed during growth, increase min_slab_size")
+        shift = slab.shift
+        if n_layers is None:
+            break
+        count = len(_z_layers(_standard_orientation(slab)))
+        if count >= n_layers:
+            break
+        size = max(size, 1.0) * max(2, n_layers / count)
+    else:
+        raise ValueError(f"only {count} planes resolved at 0.5 Å tolerance, check orientation and thickness")
     # pymatgen-core >= 2026.4.16 keeps get_slab()'s output UNREDUCED whenever
     # the primitive oriented-unit-cell fails its new a/b-consistency check
     # (needed only for Slab.oriented_unit_cell, which we don't expose), so e.g.
@@ -155,24 +178,31 @@ def generate_slab(
              [int(t2[1, 0]), int(t2[1, 1]), 0],
              [0, 0, 1]], in_place=False)
     out = _standard_orientation(slab)
-    planes_summary = {}
-    if n_layers is not None:
-        planes = _z_layers(out)
-        n = int(n_layers)
-        if not 1 <= n <= len(planes):
-            raise ValueError(f"n_layers must be in 1..{len(planes)} (the generated slab has {len(planes)} atomic planes; "
-                             "raise min_slab_size for more)")
-        if n < len(planes):
-            # keep the n consecutive planes that span the smallest thickness (a complete layer group of a
-            # layered material rather than a window cut through one); on a tie take the topmost window
-            zs = [float(np.mean([out[i].coords[2] for i in layer])) for layer in planes]
-            best = min(range(len(planes) - n + 1), key=lambda k: (round(zs[k + n - 1] - zs[k], 3), -k))
-            keep = set(range(best, best + n))
-            drop = [i for k, layer in enumerate(planes) if k not in keep for i in layer]
-            out.remove_sites(drop)
-            planes_summary = {"atomic_planes_kept": n, "atomic_planes_generated": len(planes),
-                              "n_layers_note": f"kept {n} of {len(planes)} atomic planes (planes {best + 1}-{best + n} "
-                                               f"counted from the bottom, the tightest {n}-plane group)"}
+    planes = _z_layers(out)
+    n = int(n_layers) if n_layers is not None else len(planes)
+    if n > len(planes):
+        raise ValueError("primitive reduction changed the plane count, increase min_slab_size")
+    best = len(planes) - n
+    if layer_policy == "tightest" and best:
+        zs = [np.mean([out[i].coords[2] for i in layer]) for layer in planes]
+        best = min(range(len(planes) - n + 1),
+                   key=lambda k: (round(zs[k+n-1] - zs[k], 3), -k))
+
+    def elements(layer):
+        return sorted({out[j].specie.symbol for j in layer})
+
+    planes_summary = {
+        "n_layers": n, "layer_policy": layer_policy,
+        "atomic_planes_generated": len(planes), "atomic_planes_kept": n,
+        "retained_planes_1based": [best + 1, best + n],
+        "original_top": elements(planes[-1]), "original_bottom": elements(planes[0]),
+        "top_species": elements(planes[best+n-1]), "bottom_species": elements(planes[best]),
+        "retained_original_top": best + n == len(planes),
+        "effective_min_slab_size": size, "growth_steps": attempt,
+    }
+    if n < len(planes):
+        out.remove_sites([i for k, layer in enumerate(planes)
+                          if not best <= k < best+n for i in layer])
     # Expert ruling (step 128): pymatgen treats min_vacuum_size as a FLOOR
     # and its layer rounding routinely inflates it to ~17-20 Å; 12-15 Å is
     # enough. Normalize the TOTAL vacuum to exactly the requested value
@@ -190,20 +220,30 @@ def generate_slab(
     # layers at bulk positions (selective dynamics F F F) — relaxations then
     # optimize only the surface side. Applied last so every geometry op above
     # is done; floor() fixes LESS on odd layer counts (relax more, safer).
-    sd_summary = {}
-    if float(fix_bottom_fraction) > 0 and len(out):
-        layers = _z_layers(out)
-        n_fix = int(len(layers) * float(fix_bottom_fraction))
+    if repeat is not None:
+        if len(repeat) != 2 or min(repeat) < 1:
+            raise ValueError("repeat requires two positive in-plane integers")
+        out, _ = make_supercell(out, [*repeat, 1])
+        planes_summary["repeat"] = list(repeat)
+    layers = _z_layers(out)
+    n_fix = (int(len(layers) * float(fix_bottom_fraction)) if fixed_bottom_layers is None
+             else fixed_bottom_layers)
+    if not 0 <= n_fix <= len(layers) or int(n_fix) != n_fix:
+        raise ValueError(f"fixed_bottom_layers must be an integer in 0..{len(layers)}")
+    sd_summary = {"fixed_layers": 0, "fixed_atoms": 0}
+    if n_fix:
         frozen = {i for layer in layers[:n_fix] for i in layer}
         out.add_site_property("selective_dynamics",
                               [[False] * 3 if i in frozen else [True] * 3
                                for i in range(len(out))])
         sd_summary = {"n_layers": len(layers), "fixed_layers": n_fix,
                       "fixed_atoms": len(frozen),
-                      "selective_dynamics": (
-                          f"bottom {n_fix}/{len(layers)} layers frozen (expert rule: "
-                          "fix the bottom half; fix_bottom_fraction=0 disables)")}
+                      "selective_dynamics": f"bottom {n_fix}/{len(layers)} layers frozen"}
 
+    # Evaluate symmetry and dipole on the actual output, not the uncut parent.
+    final = Slab(out.lattice, out.species_and_occu, out.frac_coords,
+                 miller_index=slab.miller_index, oriented_unit_cell=slab.oriented_unit_cell,
+                 shift=slab.shift, scale_factor=slab.scale_factor, reorient_lattice=False)
     return out, {
         "op": "generate_slab",
         "miller": list(miller_t),
@@ -212,8 +252,10 @@ def generate_slab(
         "shift": round(float(slab.shift), 4),
         "align": align,
         "orientation": "standard: a,b in xy plane, c perpendicular along z",
-        "is_symmetric": bool(slab.is_symmetric()),
-        "is_polar": bool(slab.is_polar()),
+        "is_symmetric": bool(final.is_symmetric()),
+        "is_polar": bool(final.is_polar()),
+        "polarity_note": "Formal dipole requires supplied oxidation states. Without them polarity is undetermined.",
+        "oxidation_states_present": all(hasattr(x.specie, "oxi_state") for x in final),
         "all_termination_shifts": [round(float(s.shift), 4) for s in slabs],
         **planes_summary,
         **({"vacuum_A": vac_summary["vacuum"],
@@ -242,14 +284,21 @@ def set_selective_dynamics(
       center_layers — the central `n_layers` layers (default 2: the
                       symmetric-slab "freeze the central bilayer" convention);
       z_window      — atoms with cartesian z inside [zlo, zhi] Å;
-      indices       — exact site indices (0-based, viewer/hover numbering).
+      indices       — exact site indices (internal, 0-based);
+      clear         — remove all selective-dynamics constraints.
+    Layer modes use the surface normal, while z_window uses Cartesian z.
     """
     if not len(structure):
         raise ValueError("empty structure")
     out = structure.copy()
     layers = _z_layers(out)
     L = len(layers)
-    if mode == "bottom_half":
+    if mode == "clear":
+        if n_layers is not None or z_window is not None or indices:
+            raise ValueError("clear mode takes no layer, window or site selection")
+        frozen = set()
+        desc = "all atoms free"
+    elif mode == "bottom_half":
         pick = layers[: L // 2]
         frozen = {i for layer in pick for i in layer}
         desc = f"bottom {L // 2}/{L} layers"
@@ -274,7 +323,7 @@ def set_selective_dynamics(
         desc = f"z ∈ [{zlo:.2f}, {zhi:.2f}] Å"
     elif mode == "indices":
         if not indices:
-            raise ValueError("indices mode needs a non-empty indices list")
+            raise ValueError("indices mode needs a non-empty indices list. Use mode='clear' to free all atoms")
         bad = [i for i in indices if not 0 <= int(i) < len(out)]
         if bad:
             raise ValueError(f"indices out of range 0..{len(out) - 1}: {bad}")
@@ -284,11 +333,15 @@ def set_selective_dynamics(
         raise ValueError(
             'mode must be "bottom_half" | "bottom_layers" | "center_layers" '
             '| "z_window" | "indices"')
-    if not frozen:
-        raise ValueError(f"selection is empty ({mode}: {desc}) — nothing would be frozen")
-    out.add_site_property("selective_dynamics",
-                          [[False] * 3 if i in frozen else [True] * 3
-                           for i in range(len(out))])
+    if mode == "clear":
+        if "selective_dynamics" in out.site_properties:
+            out.remove_site_property("selective_dynamics")
+    else:
+        if not frozen:
+            raise ValueError(f"selection is empty ({mode}: {desc}). Use mode='clear' to free all atoms")
+        out.add_site_property("selective_dynamics",
+                              [[False] * 3 if i in frozen else [True] * 3
+                               for i in range(len(out))])
     return out, {
         "op": "set_selective_dynamics",
         "mode": mode,
@@ -296,7 +349,8 @@ def set_selective_dynamics(
         "frozen_atoms": len(frozen),
         "relaxing_atoms": len(out) - len(frozen),
         "frozen_selection": desc,
-        "note": "frozen = F F F, rest = T T T; flags are REPLACED wholesale",
+        "note": ("All atoms are free." if mode == "clear" else
+                 "frozen = F F F, rest = T T T; flags are REPLACED wholesale"),
     }
 
 
@@ -312,12 +366,13 @@ def cap_slab_bottom(structure: Structure, layers: int = 1) -> tuple[Structure, d
     bonds are geometrically ambiguous). Capping atoms are FROZEN (F F F)
     when the slab carries selective_dynamics — they stand in for bulk.
     Vacuum and the bottom-aligned convention are preserved (c grows by the
-    added thickness; min z returns to 0). Validation protocol (pending the
+    added thickness along the normal; bottom height returns to 0). Validation protocol (pending the
     group's acceptance run): compare adsorption-energy/work-function
     convergence of N-layer, (N+1)-layer, and N-layer+cap slabs."""
     if int(layers) < 1:
         raise ValueError("layers must be >= 1")
     out = structure.copy()
+    normal = slab_normal(out)
     added_total = 0
     t_used = None
     for _ in range(int(layers)):
@@ -327,29 +382,30 @@ def cap_slab_bottom(structure: Structure, layers: int = 1) -> tuple[Structure, d
         frac = np.array([out[i].frac_coords for i in range(len(out))], dtype=float)
 
         def _maps(period: int) -> np.ndarray | None:
-            """Species-preserving stacking translation mapping layer[period]
-            onto layer[0] (in-plane PBC), or None."""
-            l_low, l_high = zl[0], zl[period]
-            for b in l_low:
-                for a in l_high:
-                    t = frac[b] - frac[a]
-                    ok = True
-                    for a2 in l_high:
-                        target = frac[a2] + t
-                        hit = False
-                        for b2 in l_low:
-                            d = frac[b2] - target
-                            d[:2] -= np.round(d[:2])  # in-plane PBC
-                            cart = out.lattice.get_cartesian_coords(d)
-                            if np.linalg.norm(cart) < 0.3 and \
-                                    str(out[b2].specie) == str(out[a2].specie):
-                                hit = True
-                                break
-                        if not hit:
-                            ok = False
+            """Test a repeat on two layer pairs when available (AB vs ABC)."""
+            def maps_pair(low, high, t):
+                if len(low) != len(high):
+                    return False
+                remaining = set(low)
+                for a in high:
+                    for b in sorted(remaining):
+                        delta = frac[b] - frac[a] - t
+                        delta[:2] -= np.round(delta[:2])
+                        if (out[b].species == out[a].species and
+                                np.linalg.norm(out.lattice.get_cartesian_coords(delta)) < 0.3):
+                            remaining.remove(b)
                             break
-                    if ok:
-                        return t
+                    else:
+                        return False
+                return True
+
+            for a in zl[period]:
+                t = frac[zl[0][0]] - frac[a]
+                if not maps_pair(zl[0], zl[period], t):
+                    continue
+                if len(zl) > period + 1 and not maps_pair(zl[1], zl[period+1], t):
+                    continue
+                return t
             return None
 
         t = None
@@ -365,32 +421,37 @@ def cap_slab_bottom(structure: Structure, layers: int = 1) -> tuple[Structure, d
                 "cap before relaxing, or build a thicker slab instead")
         # new layer = (layer at index period-1) translated down by T
         src = zl[period - 1]
-        dz_cart = abs(float(out.lattice.get_cartesian_coords(t)[2]))
+        heights = out.cart_coords @ normal
+        thickness = float(heights[zl[0]].min() - heights[src].min()
+                          - out.lattice.get_cartesian_coords(t) @ normal)
+        _positive(cap_thickness=thickness)
         old_sd = out.site_properties.get("selective_dynamics")
         for i in src:
             out_frac = out[i].frac_coords + t
+            out_frac[:2] %= 1.0
             out.append(out[i].species, out_frac, coords_are_cartesian=False,
                        validate_proximity=False)
         n_new = len(src)
         if old_sd is not None:
             out.add_site_property("selective_dynamics",
                                   [list(x) for x in old_sd] + [[False] * 3] * n_new)
-        # restore conventions: grow c by the added thickness (vacuum unchanged),
-        # then shift so the new bottom sits at z = 0
+        # Preserve the vacuum and the in-plane component of c for tilted slabs.
+        matrix = out.lattice.matrix.copy()
+        matrix[2] += thickness * normal
         grown = Structure(
-            np.array(out.lattice.matrix, dtype=float)
-            + np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 0.0],
-                        [0.0, 0.0, dz_cart]]),
+            matrix,
             [s.species for s in out],
             [s.coords for s in out], coords_are_cartesian=True,
             site_properties=out.site_properties)
-        z_min = min(s.coords[2] for s in grown)
-        grown.translate_sites(list(range(len(grown))), [0.0, 0.0, -z_min],
+        bottom = (grown.cart_coords @ normal).min()
+        grown.translate_sites(list(range(len(grown))), -bottom * normal,
                               frac_coords=False, to_unit_cell=False)
-        out = grown
+        f = grown.frac_coords
+        f[:, :2] %= 1.0
+        out = Structure(grown.lattice, grown.species_and_occu, f, site_properties=grown.site_properties)
         added_total += n_new
         t_used = [round(float(x), 4) for x in t]
-    z = [s.coords[2] for s in out]
+    z = out.cart_coords @ normal
     return out, {
         "op": "cap_slab_bottom",
         "layers_added": int(layers),
@@ -398,7 +459,7 @@ def cap_slab_bottom(structure: Structure, layers: int = 1) -> tuple[Structure, d
         "stacking_vector_frac": t_used,
         "capping_frozen": "selective_dynamics" in out.site_properties,
         "n_sites_after": len(out),
-        "slab_thickness_A": round(max(z) - min(z), 3),
+        "slab_thickness_A": round(float(np.ptp(z)), 3),
         "note": ("capping atoms sit at bulk-registered positions below the old "
                  "bottom layer (group decoupling method); validated on "
                  "Pt(111)+H (BACKENDS §19, 2026-07-19) — for hetero-capping "
@@ -415,6 +476,7 @@ def add_vacuum(structure: Structure, vacuum: float, force: bool = False,
     `align`: "bottom" (default) then shifts the slab to the cell base with all vacuum
     above (adsorbate convention, same as generate_slab); "center" keeps ASE's centering.
     """
+    _positive(vacuum=vacuum)
     if vacuum < MIN_VACUUM_A and not force:
         raise ValueError(
             f"vacuum={vacuum} Å is below the 2D guard ({MIN_VACUUM_A} Å); pass force=true to override"
@@ -437,12 +499,13 @@ def add_vacuum(structure: Structure, vacuum: float, force: bool = False,
     new = AseAtomsAdaptor.get_structure(atoms)
     if sd is not None:
         new.add_site_property("selective_dynamics", [list(x) for x in sd])
-    if align == "bottom" and len(new):
-        z_min = min(site.coords[2] for site in new)
-        new.translate_sites(range(len(new)), [0.0, 0.0, -z_min],
-                            frac_coords=False, to_unit_cell=False)
-    z = [s.coords[2] for s in new]
-    thickness = round(max(z) - min(z), 4) if z else 0.0
+    height = new.volume / np.linalg.norm(np.cross(*new.lattice.matrix[:2]))
+    f = new.frac_coords
+    if align == "bottom":
+        f[:, 2] -= np.min(f[:, 2])
+    f[:, :2] %= 1.0
+    new = Structure(new.lattice, new.species_and_occu, f, site_properties=new.site_properties)
+    thickness = round(float(np.ptp(f[:, 2]) * height), 4)
     return new, {
         "op": "add_vacuum",
         "vacuum": round(float(vacuum), 4),
@@ -472,7 +535,58 @@ def _side_strain(side: tuple, target: tuple) -> dict:
     }
 
 
+def _plane_units(bulk, miller, count):
+    """Convert exact atomic planes to pymatgen in_unit_planes, then verify after building."""
+    if type(count) is not int or count < 1:
+        raise ValueError("atomic plane counts must be positive integers")
+    sg = SlabGenerator(bulk.copy(), _miller(miller), 1, 3, in_unit_planes=True,
+                       center_slab=True, primitive=True, reorient_lattice=False)
+    cell = sg.oriented_unit_cell
+    n = len(np.unique(np.round(cell.frac_coords[:, 2] % 1, 6) % 1))
+    if count % n:
+        raise ValueError(f"{count} planes cannot be built with full repeats of {n} atomic planes")
+    height = cell.volume / np.linalg.norm(np.cross(*cell.lattice.matrix[:2]))
+    return count // n * round(height / bulk.lattice.d_hkl(sg.miller_index))
+
+
+def _interface_details(iface):
+    details = {}
+    for name, idx, end in (("film", iface.film_indices, 0), ("substrate", iface.substrate_indices, -1)):
+        z = np.array([iface[i].z for i in idx])
+        h = np.sort(z)[end]
+        details[name + "_planes"] = int(1 + np.sum(np.diff(np.sort(z)) > 1e-4))
+        details[name + "_contact"] = sorted({iface[i].specie.symbol for i in idx if abs(iface[i].z-h) < 1e-4})
+    return details
+
+
 def _interface_candidates(
+    film, substrate, film_miller, substrate_miller, film_thickness, substrate_thickness,
+    gap, vacuum, max_area, max_strain, termination, film_planes=None, substrate_planes=None,
+):
+    _positive(gap=gap, vacuum=vacuum, max_area=max_area,
+              film_thickness=film_thickness, substrate_thickness=substrate_thickness)
+    if not math.isfinite(max_strain) or max_strain < 0:
+        raise ValueError("max_strain must be a non-negative fraction")
+    if film_planes is not None:
+        film_thickness = _plane_units(film, film_miller, film_planes)
+    if substrate_planes is not None:
+        substrate_thickness = _plane_units(substrate, substrate_miller, substrate_planes)
+    terms, pool = _enumerate_interfaces(
+        film.to(fmt="json"), substrate.to(fmt="json"), _miller(film_miller),
+        _miller(substrate_miller), film_thickness, substrate_thickness,
+        gap, vacuum, max_area, max_strain, termination)
+    if film_planes is not None or substrate_planes is not None:
+        counts = _interface_details(pool[0])
+        for side, target in (("film_planes", film_planes), ("substrate_planes", substrate_planes)):
+            if target is not None and counts[side] != target:
+                raise ValueError(f"{side} requested {target}, obtained {counts[side]} from full repeats")
+    return terms, pool
+
+
+# Internal, read-only candidates. A one-entry cache bounds retention and lets
+# survey and build share the same enumeration without keying on mutable paths.
+@lru_cache(maxsize=1)
+def _enumerate_interfaces(
     film, substrate, film_miller, substrate_miller,
     film_thickness, substrate_thickness, gap, vacuum, max_area, max_strain, termination,
 ):
@@ -481,12 +595,15 @@ def _interface_candidates(
     from pymatgen.analysis.interfaces.coherent_interfaces import CoherentInterfaceBuilder
     from pymatgen.analysis.interfaces.zsl import ZSLGenerator
 
+    film = Structure.from_str(film, fmt="json")
+    substrate = Structure.from_str(substrate, fmt="json")
     cib = CoherentInterfaceBuilder(
         substrate_structure=substrate,
         film_structure=film,
         substrate_miller=tuple(int(x) for x in substrate_miller),
         film_miller=tuple(int(x) for x in film_miller),
-        zslgen=ZSLGenerator(max_area=float(max_area)),
+        zslgen=ZSLGenerator(max_area=float(max_area), max_area_ratio_tol=0.09,
+                           max_length_tol=0.03, max_angle_tol=0.01, bidirectional=False),
     )
     terms = cib.terminations
     if not terms:
@@ -506,6 +623,11 @@ def _interface_candidates(
     seen: set = set()
     unique = []
     for c in cands:
+        if any(np.linalg.norm(np.cross(*c.interface_properties[k][:2])) > max_area + 1e-7
+               for k in ("film_sl_vectors", "substrate_sl_vectors")):
+            continue
+        if float(c.interface_properties["von_mises_strain"]) > max_strain:
+            continue
         lat = c.lattice
         key = (round(float(c.interface_properties["von_mises_strain"]), 6), len(c),
                round(lat.a, 4), round(lat.b, 4), round(lat.angles[2], 2))
@@ -513,8 +635,7 @@ def _interface_candidates(
             continue
         seen.add(key)
         unique.append(c)
-    within = [c for c in unique
-              if float(c.interface_properties["von_mises_strain"]) <= max_strain]
+    within = unique
     if not within:
         best = float(cands[0].interface_properties["von_mises_strain"]) if cands else None
         best_txt = f"{best:.4f}" if best is not None else "none at all"
@@ -538,6 +659,8 @@ def list_interface_matches(
     max_strain: float = 0.05,
     termination: int = 0,
     limit: int = 20,
+    film_planes: int | None = None,
+    substrate_planes: int | None = None,
 ) -> dict:
     """Enumerate ZSL lattice-match candidates (QuantumATK-style strain-vs-size
     survey): per candidate the strain, atom count, in-plane cell and area.
@@ -545,7 +668,9 @@ def list_interface_matches(
     terms, within = _interface_candidates(
         film, substrate, film_miller, substrate_miller,
         film_thickness, substrate_thickness, gap, vacuum, max_area, max_strain, termination,
+        film_planes, substrate_planes,
     )
+    _positive(limit=limit)
     rows = []
     for k, cand in enumerate(within[: max(1, int(limit))]):
         p = cand.interface_properties
@@ -554,6 +679,10 @@ def list_interface_matches(
         lat = cand.lattice
         rows.append({
             "candidate": k,
+            **_interface_details(cand),
+            "n_film_atoms": len(cand.film_indices),
+            "n_substrate_atoms": len(cand.substrate_indices),
+            "unstrained_film_area_A2": round(float(np.linalg.norm(np.cross(*p["film_sl_vectors"][:2]))), 6),
             "von_mises_strain_pct": round(float(p["von_mises_strain"]) * 100, 4),
             "n_atoms": len(cand),
             "in_plane_ab": [round(lat.a, 4), round(lat.b, 4)],
@@ -589,6 +718,8 @@ def make_interface(
     candidate: int = 0,
     orthogonal_cell: bool = False,
     strain_method: str = "film",
+    film_planes: int | None = None,
+    substrate_planes: int | None = None,
 ) -> tuple[Structure, dict]:
     """Coherent film/substrate heterostructure via ZSL coincidence-lattice search
     (BACKENDS.md §10). Thicknesses in layers; gap/vacuum in Å.
@@ -613,11 +744,16 @@ def make_interface(
     terms, within = _interface_candidates(
         film, substrate, film_miller, substrate_miller,
         film_thickness, substrate_thickness, gap, vacuum, max_area, max_strain, termination,
+        film_planes, substrate_planes,
     )
     if not 0 <= candidate < len(within):
         raise ValueError(f"candidate={candidate} out of range ({len(within)} within max_strain)")
 
     iface = within[candidate]
+    details = _interface_details(iface)
+    if ((film_planes is not None and details["film_planes"] != film_planes) or
+            (substrate_planes is not None and details["substrate_planes"] != substrate_planes)):
+        raise ValueError("chosen candidate has different plane counts")
     vm = float(iface.interface_properties["von_mises_strain"])
     # Wrap every atom into the cell (live-use finding, DEVLOG step 56: pymatgen
     # Interface objects carry fractional coords outside [0,1)).
@@ -692,6 +828,7 @@ def make_interface(
     lat = result.lattice
     return result, {
         "op": "make_interface",
+        **details,
         "film_formula": film.composition.reduced_formula,
         "substrate_formula": substrate.composition.reduced_formula,
         "film_miller": [int(x) for x in film_miller],
@@ -718,6 +855,7 @@ def make_interface(
 # ------------------------------------------------------------------ vacancy
 def list_inequivalent_sites(structure: Structure, symprec: float = 0.1) -> list[dict]:
     """Symmetry-inequivalent site classes (spglib), deterministically ordered."""
+    _positive(symprec=symprec)
     sga = SpacegroupAnalyzer(structure, symprec=symprec)
     sym = sga.get_symmetrized_structure()
     classes = []
@@ -740,9 +878,20 @@ def make_vacancy(
     element: str | None = None,
     index: int | None = None,
     symprec: float = 0.1,
+    surface: str | None = None,
 ) -> tuple[Structure, dict]:
     """Remove one site: by explicit `index`, or the representative of the first
     symmetry-inequivalent class of `element` (deterministic order)."""
+    if len(structure) < 2:
+        raise ValueError("cannot remove the only site")
+    if surface is not None:
+        if surface not in ("top", "bottom") or index is not None:
+            raise ValueError("surface requires top or bottom, without an explicit site")
+        layer = _z_layers(structure)[-1 if surface == "top" else 0]
+        choices = [i for i in layer if not element or structure[i].specie.symbol == element]
+        if not choices:
+            raise ValueError(f"no {element} in the {surface} plane")
+        index = min(choices)
     classes = list_inequivalent_sites(structure, symprec=symprec)
     if index is not None:
         if not 0 <= index < len(structure):
@@ -759,11 +908,13 @@ def make_vacancy(
         cls = matching[0]
         chosen = cls["rep_index"]
     removed = structure[chosen]
+    if element and removed.specie.symbol != element:
+        raise ValueError(f"site #{chosen+1} is {removed.specie.symbol}, expected {element}")
     new = structure.copy()
     new.remove_sites([chosen])
     return new, {
         "op": "make_vacancy",
-        "removed_index": chosen,
+        "removed_index": chosen, "removed_site_1based": chosen + 1,
         "removed_species": str(removed.specie.symbol),
         "removed_frac_coords": [round(float(x), 4) for x in removed.frac_coords],
         "wyckoff_multiplicity": cls["multiplicity"] if cls else None,
@@ -859,6 +1010,7 @@ def make_molecule(molecule: str, box: float = 15.0) -> tuple[Structure, dict]:
     # Same isolation logic as the adsorbate image rule: periodic images of
     # the molecule should not talk to each other.
     min_gap = box - extent
+    _positive(box=box)
     if min_gap < ADSORBATE_IMAGE_SEPARATION:
         raise ValueError(
             f"box = {box:.1f} Å leaves only {min_gap:.1f} Å between periodic "
@@ -925,6 +1077,7 @@ def list_adsorption_sites(slab: Structure, distance: float = 2.0) -> dict:
     centered choice renders whole and reads correctly."""
     from pymatgen.analysis.adsorption import AdsorbateSiteFinder
 
+    _positive(distance=distance)
     finder = AdsorbateSiteFinder(slab)
     found = finder.find_adsorption_sites(distance=float(distance))
     center = slab.lattice.get_cartesian_coords([0.5, 0.5, 0.0])
@@ -954,11 +1107,17 @@ ADSORBATE_IMAGE_SEPARATION = 10.0
 def _min_inplane_image_distance(lattice) -> float:
     """Closest approach between periodic images of a single adsorbate: the
     shortest in-plane lattice translation |m·a + n·b| over (m, n) ≠ (0, 0)
-    (search window ±1 suffices for reasonably reduced surface cells)."""
-    a = np.array(lattice.matrix[0], dtype=float)
-    b = np.array(lattice.matrix[1], dtype=float)
-    return min(float(np.linalg.norm(m * a + n * b))
-               for m in (-1, 0, 1) for n in (-1, 0, 1) if (m, n) != (0, 0))
+    in the full two-dimensional lattice."""
+    # In-plane Gauss reduction also catches shortest vectors such as b-3a.
+    a, b = lattice.matrix[:2].copy()
+    for _ in range(100):
+        if b @ b < a @ a:
+            a, b = b, a
+        q = round(float(b @ a / (a @ a)))
+        if q == 0:
+            return float(np.linalg.norm(a))
+        b -= q * a
+    raise ValueError("degenerate in-plane lattice")
 
 
 def _center_site_image(work: Structure, target: list[float]) -> list[float]:
@@ -1025,8 +1184,10 @@ def add_adsorbate(
     """
     mol, source = _load_adsorbate(adsorbate)
 
+    _positive(height=height)
     work = slab
-    if repeat:
+    if repeat is not None:
+        _integers(repeat, "repeat")
         if len(repeat) != 2 or any(int(n) < 1 for n in repeat):
             raise ValueError("repeat must be [nx, ny] positive integers")
         work = slab.make_supercell([int(repeat[0]), int(repeat[1]), 1], in_place=False)
@@ -1171,13 +1332,18 @@ def substitute_atom(
         index = cls["rep_index"]
     if not 0 <= index < len(new):
         raise ValueError(f"index={index} out of range ({len(new)} sites)")
+    if element and new[index].specie.symbol != element:
+        raise ValueError(f"site #{index+1} is {new[index].specie.symbol}, expected {element}")
     old_element = str(new[index].specie)
     if old_element == new_element:
-        raise ValueError(f"site {index} is already {new_element}")
-    new[index] = new_element
+        raise ValueError(f"site #{index+1} is already {new_element}")
+    from pymatgen.core import Element
+    if not Element.is_valid_symbol(new_element):
+        raise ValueError(f"unknown element {new_element!r}")
+    new.replace(index, new_element, properties=dict(new[index].properties))
     return new, {
         "op": "substitute_atom",
-        "index": int(index),
+        "index": int(index), "input_site_1based": int(index) + 1,
         "old_element": old_element,
         "new_element": new_element,
         "site_frac_coords": [round(float(x), 4) for x in new[index].frac_coords],
@@ -1211,9 +1377,9 @@ def interstitial_candidates(structure: Structure, min_dist: float = 1.2, top: in
         if key in seen:
             continue
         seen.add(key)
-        rows.append({"frac_coords": [round(float(x), 4) for x in f],
-                     "min_distance": round(float(d), 4)})
-    rows.sort(key=lambda r: (-r["min_distance"], tuple(r["frac_coords"])))
+        rows.append({"frac_coords": [float(x) for x in f],
+                     "min_distance": float(d)})
+    rows.sort(key=lambda r: (-round(r["min_distance"], 9), tuple(np.round(r["frac_coords"], 9))))
     return rows[:top]
 
 
@@ -1227,6 +1393,10 @@ def make_interstitial(
     """Insert an interstitial atom (BACKENDS §15). Give `frac_position`
     explicitly (primary interface), or pick `candidate` from the Voronoi
     clearance ranking. `min_dist` guards against unphysical overlaps."""
+    from pymatgen.core import Element
+    _positive(min_dist=min_dist)
+    if not Element.is_valid_symbol(element):
+        raise ValueError(f"unknown element {element!r}")
     if frac_position is not None:
         if len(frac_position) != 3:
             raise ValueError("frac_position must be [fa, fb, fc]")
@@ -1248,7 +1418,8 @@ def make_interstitial(
         d = cands[candidate]["min_distance"]
         source = f"voronoi_candidate_{candidate}"
     new = structure.copy()
-    new.append(element, f, coords_are_cartesian=False)
+    props = {"selective_dynamics": [True]*3} if "selective_dynamics" in new.site_properties else {}
+    new.append(element, f, coords_are_cartesian=False, properties=props)
     return new, {
         "op": "make_interstitial",
         "element": element,
@@ -1277,7 +1448,9 @@ def reconstruct_surface(
     from pymatgen.core.surface import ReconstructionGenerator
 
     archive = _os.path.join(_os.path.dirname(_surf.__file__), "reconstructions_archive.json")
-    names = sorted(_json.load(open(archive)))
+    _positive(min_slab_size=min_slab_size, min_vacuum_size=min_vacuum_size)
+    with open(archive, encoding="utf-8") as handle:
+        names = sorted(_json.load(handle))
     if reconstruction not in names:
         raise ValueError(f"unknown reconstruction {reconstruction!r}; available: {', '.join(names)}")
     gen = ReconstructionGenerator(bulk, float(min_slab_size), float(min_vacuum_size), reconstruction)
@@ -1311,7 +1484,7 @@ def make_stacking_fault(
     """Generalized stacking fault (BACKENDS §17): every atom with fractional
     z > `z_cut` is shifted by in-plane fractional `shift`=[fa, fb] (wrapped).
     Apply to a slab for a single fault, scan `shift` for a γ-surface."""
-    if len(shift) != 2:
+    if len(shift) != 2 or not np.isfinite(shift).all():
         raise ValueError("shift must be [fa, fb] in-plane fractional components")
     z_cut = float(z_cut)
     if not 0.0 < z_cut < 1.0:
@@ -1327,7 +1500,7 @@ def make_stacking_fault(
     frac[moved, 0] += float(shift[0])
     frac[moved, 1] += float(shift[1])
     frac[:, :2] %= 1.0
-    result = Structure(new.lattice, [str(s.specie) for s in new], frac)
+    result = Structure(new.lattice, new.species_and_occu, frac, site_properties=new.site_properties)
     return result, {
         "op": "make_stacking_fault",
         "shift": [round(float(shift[0]), 6), round(float(shift[1]), 6)],
@@ -1352,6 +1525,14 @@ def make_grain_boundary(
     rotation_axis=[1,1,1], rotation_angle=60, plane=[1,1,1]."""
     from pymatgen.core.interface import GrainBoundaryGenerator
 
+    _miller(rotation_axis)
+    if plane is not None:
+        _miller(plane)
+    _positive(expand_times=expand_times)
+    if ab_shift is not None and len(ab_shift) != 2:
+        raise ValueError("ab_shift requires two fractions")
+    if not 0 <= rm_ratio <= 1 or not 0 <= vacuum_thickness or not 0 < rotation_angle < 360:
+        raise ValueError("check rm_ratio [0,1], vacuum >=0 and rotation angle in (0,360)")
     gen = GrainBoundaryGenerator(bulk)
     gb = gen.gb_from_parameters(
         rotation_axis=[int(x) for x in rotation_axis],
@@ -1387,6 +1568,8 @@ def passivate_surface(
     tolerance: float = 1.30,
     which: str = "all",
     expected_coordination: dict | None = None,
+    neighbor_cutoff: float | None = None,
+    bond_length: float | None = None,
 ) -> tuple[Structure, dict]:
     """Saturate dangling bonds with a monoatomic passivant (BACKENDS §18).
 
@@ -1397,7 +1580,7 @@ def passivate_surface(
     element in the structure (interior atoms dominate in slabs thicker than
     ~4 layers); override with `expected_coordination={"Si": 4, ...}` for thin
     slabs. `which` limits passivation to the "top" / "bottom" face (by the
-    z midpoint of the undercoordinated sites) or "all" (default: both faces
+    z midpoint of the host slab) or "all" (default: both faces
     and any internal undercoordinated site, e.g. around a vacancy).
 
     Placement (own logic, deterministic): 1 missing bond -> opposite of the
@@ -1413,6 +1596,15 @@ def passivate_surface(
     from ase.neighborlist import NeighborList, natural_cutoffs
     from pymatgen.io.ase import AseAtomsAdaptor
 
+    _positive(tolerance=tolerance)
+    if neighbor_cutoff is not None:
+        _positive(neighbor_cutoff=neighbor_cutoff)
+    if bond_length is not None:
+        _positive(bond_length=bond_length)
+    if expected_coordination:
+        for v in expected_coordination.values():
+            if type(v) is not int or v < 1:
+                raise ValueError("expected coordination numbers must be positive integers")
     if which not in ("all", "top", "bottom"):
         raise ValueError('which must be "all", "top" or "bottom"')
     if passivant not in atomic_numbers:
@@ -1422,7 +1614,13 @@ def passivate_surface(
     # natural_cutoffs(mult=m) scales each covalent radius by m; the pair
     # cutoff is r_i*m + r_j*m = (r_i + r_j)*m — the viewer's sum-of-radii
     # x tolerance criterion.
-    nl = NeighborList(natural_cutoffs(atoms, mult=float(tolerance)),
+    radii = natural_cutoffs(atoms, mult=float(tolerance))
+    if neighbor_cutoff is not None:
+        if len(set(atoms.get_chemical_symbols()) - {passivant}) > 1:
+            raise ValueError("a uniform host cutoff requires a single host element")
+        radii = [neighbor_cutoff/2 if a.symbol != passivant else r
+                 for a, r in zip(atoms, radii)]
+    nl = NeighborList(radii,
                       skin=0.0, self_interaction=False, bothways=True)
     nl.update(atoms)
 
@@ -1438,16 +1636,17 @@ def passivate_surface(
 
     symbols = atoms.get_chemical_symbols()
     expected = {}
-    for el in set(symbols):
+    for el in sorted(set(symbols)):
         if expected_coordination and el in expected_coordination:
             expected[el] = int(expected_coordination[el])
         else:
             vals = [cns[i] for i in range(n) if symbols[i] == el]
             expected[el] = int(np.bincount(vals).argmax())  # modal CN
 
-    under = [i for i in range(n) if cns[i] < expected[symbols[i]]]
+    under = [i for i in range(n) if symbols[i] != passivant and cns[i] < expected[symbols[i]]]
     if which in ("top", "bottom") and under:
-        z_mid = float(np.mean([atoms.positions[i][2] for i in under]))
+        heights = [a.z for a in atoms if a.symbol != passivant]
+        z_mid = (min(heights) + max(heights)) / 2
         key = (lambda z: z >= z_mid) if which == "top" else (lambda z: z < z_mid)
         under = [i for i in under if key(atoms.positions[i][2])]
 
@@ -1458,11 +1657,13 @@ def passivate_surface(
         el = symbols[i]
         n_missing = expected[el] - cns[i]
         vecs = bond_vecs[i]
-        entry = {"site_index": i, "element": el, "coordination": int(cns[i]),
+        entry = {"site_index": i, "input_site_1based": i+1, "element": el, "coordination": int(cns[i]),
                  "expected": expected[el], "n_missing": int(n_missing)}
         if len(vecs) == 0:
             skipped.append({**entry, "reason": "no existing neighbors"})
             continue
+        if np.any(np.linalg.norm(vecs, axis=1) < 1e-8):
+            raise ValueError(f"coincident neighbors at site #{i+1}")
         units = vecs / np.linalg.norm(vecs, axis=1)[:, None]
         s = -units.sum(axis=0)
         dirs: list[np.ndarray] = []
@@ -1472,7 +1673,7 @@ def passivate_surface(
                 continue
             dirs = [s / np.linalg.norm(s)]
             entry["method"] = "anti-bond-sum"
-        elif n_missing == 2 and len(units) >= 2:
+        elif n_missing == 2 and len(units) == 2:
             e = np.cross(units[0], units[1])
             if np.linalg.norm(e) < 1e-3:
                 skipped.append({**entry, "reason": "degenerate geometry (collinear neighbors)"})
@@ -1490,22 +1691,18 @@ def passivate_surface(
             skipped.append({**entry, "reason": f"{n_missing} missing bonds with "
                             f"{len(units)} neighbors — ambiguous, not guessed"})
             continue
-        d_xh = covalent_radii[atomic_numbers[el]] + r_pass
+        d_xh = bond_length or (covalent_radii[atomic_numbers[el]] + r_pass)
         placed = []
         for d in dirs:
             pos = atoms.positions[i] + d_xh * d
-            clash = False
-            for j in range(n):
-                rj = np.linalg.norm(atoms.positions[j] - pos)
-                lim = 0.7 * (covalent_radii[atomic_numbers[symbols[j]]] + r_pass)
-                if rj < lim:
-                    clash = True
-                    break
-            if not clash:
-                for q in added:
-                    if np.linalg.norm(q - pos) < 0.7 * 2 * r_pass:
-                        clash = True
-                        break
+            # Include periodic images even for oblique cells.
+            fp = structure.lattice.get_fractional_coords(pos)
+            limits = 0.7 * (covalent_radii[atoms.numbers] + r_pass)
+            distances = structure.lattice.get_all_distances([fp], structure.frac_coords)[0]
+            clash = bool(np.any(distances < limits))
+            if not clash and added:
+                other = structure.lattice.get_fractional_coords(added)
+                clash = bool(structure.lattice.get_all_distances([fp], other).min() < 1.4*r_pass)
             if clash:
                 skipped.append({**entry, "reason": "placement collides with existing atom"})
                 continue
@@ -1524,6 +1721,8 @@ def passivate_surface(
     all_cart[:, 2] += z_shift
     frac = structure.lattice.get_fractional_coords(all_cart)
     frac[:, :2] %= 1.0  # in-plane wrap; z stays contiguous (slab convention)
+    if np.max(frac[:, 2]) >= 1:
+        raise ValueError("passivants exceed the cell height, add vacuum first")
     new = Structure(structure.lattice, all_species, frac)
     # carry frozen-bottom flags through the rebuild; passivants are free
     # (a PARTIAL selective_dynamics property crashes the POSCAR writer)
@@ -1538,6 +1737,7 @@ def passivate_surface(
         "tolerance": float(tolerance),
         "which": which,
         "expected_coordination": expected,
+        "neighbor_cutoff_A": neighbor_cutoff, "bond_length_A": bond_length,
         "n_undercoordinated": len(under),
         "n_passivated_sites": len(report),
         "n_passivant_added": len(added),
@@ -1592,6 +1792,11 @@ def add_solvent(
     The result is a STARTING configuration — equilibrate with AIMD/relaxation
     before extracting physics.
     """
+    _positive(min_dist=min_dist, max_tries=max_tries)
+    if gap < 0 or top_margin < 0:
+        raise ValueError("gap and top_margin must be non-negative")
+    if density is not None:
+        _positive(density=density)
     if count is not None and density is not None:
         raise ValueError("give count OR density, not both")
     if not len(structure):
@@ -1703,6 +1908,9 @@ def stack_structures(
     `vacuum_above=None` keeps the base cell; a value re-sizes c to
     `addon_top + vacuum_above`. Base selective_dynamics flags are carried;
     addon atoms relax free (T T T)."""
+    _positive(gap=gap)
+    if vacuum_above is not None:
+        _positive(vacuum_above=vacuum_above)
     if not len(base) or not len(addon):
         raise ValueError("base and addon must both be non-empty")
     bm = _metric2d(base.lattice.matrix[:2])
@@ -1744,10 +1952,10 @@ def stack_structures(
     frac = new_lat.get_fractional_coords(all_cart)
     frac[:, :2] %= 1.0
     new = Structure(new_lat, all_species, frac)
-    base_sd = base.site_properties.get("selective_dynamics")
-    if base_sd is not None:
-        new.add_site_property("selective_dynamics",
-                              [list(x) for x in base_sd] + [[True] * 3] * len(addon))
+    if any("selective_dynamics" in x.site_properties for x in (base, addon)):
+        new.add_site_property("selective_dynamics", [
+            list(site.properties.get("selective_dynamics", [True]*3))
+            for layer in (base, addon) for site in layer])
     return new, {
         "op": "stack_structures",
         "n_base_atoms": len(base),
@@ -1817,6 +2025,7 @@ def make_nanoribbon(
     rectangular frame (ribbon axis ∥ x) with the transverse vacuum added.
     Edge saturation is NOT done here — compose with passivate_surface (§18).
     """
+    _positive(vacuum_transverse=vacuum_transverse)
     from math import gcd
 
     c_len = _require_2d_layer(structure)
@@ -1824,7 +2033,9 @@ def make_nanoribbon(
         raise ValueError("pass exactly one of direction=[u,v] or edge=zigzag/armchair")
     if edge is not None:
         direction = _hexagonal_edge_direction(structure, edge)
-    u, v = (int(x) for x in direction)
+    if len(direction) != 2:
+        raise ValueError("direction must contain two integers")
+    u, v = _integers(direction, "direction").tolist()
     if u == 0 and v == 0:
         raise ValueError("direction must be a nonzero [u, v]")
     g = gcd(abs(u), abs(v))
@@ -1900,6 +2111,7 @@ def make_nanotube(
     (e.g. TMD S–Mo–S) map z-offsets to radial offsets ρ = R + (z − z_center).
     The geometry is the ideal rolled construction: relax with Anneal before
     extracting physics; below R ≈ 3 Å curvature makes it a rough start."""
+    _positive(vacuum=vacuum)
     _require_2d_layer(structure)
     n, m = int(n), int(m)
     if n == 0 and m == 0:
@@ -2040,6 +2252,7 @@ def list_twist_pairs(
     per pair the twist angle, bilayer atom count and moiré lattice constant —
     the same "angle vs system size" trade-off survey as list_interface_matches.
     Row index k == `candidate=k`; rows are sorted by (n_atoms, angle)."""
+    _positive(max_atoms=max_atoms)
     _require_2d_layer(structure)
     work = _hexagonal_60_frame(structure)
     max_index = int(max_index)
@@ -2099,6 +2312,7 @@ def make_twisted_bilayer(
     move the registry origin (default [0, 0]: AA-stacked at the origin).
     The geometry is the rigid ideal construction — relax with Anneal before
     extracting physics."""
+    _positive(gap=gap, vacuum=vacuum)
     _require_2d_layer(structure)
     work = _hexagonal_60_frame(structure)
     i, j = _normalize_twist_pair(i, j)
@@ -2197,6 +2411,9 @@ def _twist_zsl_candidates(
     from pymatgen.analysis.elasticity.strain import Deformation
     from pymatgen.analysis.interfaces.zsl import ZSLGenerator
 
+    _positive(max_area=max_area)
+    if not 0 <= angle_deg <= 180 or not angle_tol >= 0 or not max_strain >= 0:
+        raise ValueError("angle_deg must be 0..180 and tolerances non-negative")
     v1 = np.array(layer1.lattice.matrix, dtype=float)[:2]
     v2 = np.array(layer2.lattice.matrix, dtype=float)[:2]
     cell_area1 = abs(float(np.linalg.det(v1[:, :2])))
@@ -2287,6 +2504,7 @@ def list_twist_matches(
     in make_twisted_bilayer_zsl (identical deterministic ordering).
     `layer2` selects a heterobilayer (e.g. graphene on h-BN); default is the
     same layer twisted on itself."""
+    _positive(limit=limit)
     _require_2d_layer(structure)
     if layer2 is not None:
         _require_2d_layer(layer2)
@@ -2341,6 +2559,7 @@ def make_twisted_bilayer_zsl(
     list_twist_matches. Both layers are transplanted into the common cell in
     the standard orientation (a ∥ x). Rigid ideal geometry — relax (Anneal)
     before extracting physics."""
+    _positive(gap=gap, vacuum=vacuum)
     if strain_method not in ("layer1", "layer2", "average"):
         raise ValueError('strain_method must be "layer1", "layer2" or "average"')
     _require_2d_layer(structure)
@@ -2472,6 +2691,7 @@ def make_stacking(
     `gap` is the vertical spacing between adjacent layers' atomic extents
     (stack_structures §22 convention) — a STARTING GUESS to be relaxed, not a
     prediction. Total vacuum along c is exactly `vacuum`, split evenly."""
+    _positive(gap=gap, vacuum=vacuum)
     _require_2d_layer(structure)
     n_layers = int(n_layers)
     if n_layers < 2:
@@ -2494,7 +2714,7 @@ def make_stacking(
                 resolved = [[(k * s[0]) % 1.0, (k * s[1]) % 1.0]
                             for k in range(n_layers)]
     else:
-        if len(shifts) != n_layers:
+        if np.shape(shifts) != (n_layers, 2) or not np.isfinite(shifts).all():
             raise ValueError(f"shifts must have one [fa, fb] entry per layer "
                              f"({n_layers} layers, got {len(shifts)})")
         resolved = [[float(x[0]), float(x[1])] for x in shifts]
@@ -2505,7 +2725,7 @@ def make_stacking(
         frac[:, 1] += shift[1]
         frac[:, :2] %= 1.0
         return Structure(structure.lattice,
-                         [str(s_.specie) for s_ in structure], frac)
+                         structure.species_and_occu, frac, site_properties=structure.site_properties)
 
     acc = _shifted(resolved[0])
     for k in range(1, n_layers):
@@ -2524,7 +2744,7 @@ def make_stacking(
     new_lat = Lattice([m[0], m[1], [0.0, 0.0, c_len]])
     frac = new_lat.get_fractional_coords(cart)
     frac[:, :2] %= 1.0
-    new = Structure(new_lat, [str(s_.specie) for s_ in acc], frac)
+    new = Structure(new_lat, acc.species_and_occu, frac, site_properties=acc.site_properties)
     return new, {
         "op": "make_stacking",
         "n_layers": n_layers,
@@ -2552,7 +2772,7 @@ def interpolate_structures(
     x = -extend … 1+extend (x=0 -> s_start, x=1 -> s_end); the extension
     beyond the endpoints is what lets a parabola fit see both sides of each
     minimum. PBC min-image handling comes from pymatgen
-    Structure.interpolate (BACKENDS §29); the mass-weighted path length
+    Lattice.get_distance_and_image. The mass-weighted path length
 
         dQ = sqrt( sum_a m_a |R_end,a - R_start,a|^2 )   [amu^1/2 Å]
 
@@ -2565,23 +2785,31 @@ def interpolate_structures(
         if a.specie.symbol != b.specie.symbol:
             raise ValueError("species order differs between the endpoints — "
                              "interpolation needs identical atom ordering")
-    if not np.allclose(s_start.lattice.matrix, s_end.lattice.matrix, atol=1e-4):
+    if not np.allclose(s_start.lattice.matrix, s_end.lattice.matrix, atol=1e-4, rtol=0):
         raise ValueError("lattices differ — interpolate fixed-cell structures")
     if n_images < 3:
         raise ValueError("n_images must be >= 3")
     xs = [round(float(x), 6) for x in
           np.linspace(-extend, 1.0 + extend, n_images)]
-    images = s_start.interpolate(s_end, nimages=xs, pbc=True,
-                                 interpolate_lattices=False)
-    # mass-weighted displacement via the SAME min-image convention
-    d_frac = np.array(s_end.frac_coords) - np.array(s_start.frac_coords)
-    d_frac -= np.round(d_frac)
+    # Fractional rounding fails for oblique cells. Use the metric for both
+    # the interpolated positions and the mass-weighted displacement.
+    if not np.isfinite(extend) or extend < 0:
+        raise ValueError("extend must be finite and non-negative")
+    d_frac = []
+    for a, b in zip(s_start, s_end):
+        _, image = s_start.lattice.get_distance_and_image(a.frac_coords, b.frac_coords)
+        d_frac.append(b.frac_coords + image - a.frac_coords)
+    d_frac = np.array(d_frac)
+    images = [Structure(s_start.lattice, s_start.species_and_occu,
+                        s_start.frac_coords + x*d_frac, site_properties=s_start.site_properties)
+              for x in xs]
     d_cart = s_start.lattice.get_cartesian_coords(d_frac)
     masses = np.array([site.specie.atomic_mass for site in s_start])
     dq = float(np.sqrt((masses * (d_cart ** 2).sum(axis=1)).sum()))
     top = np.argsort(masses * (d_cart ** 2).sum(axis=1))[::-1][:5]
     summary = {
         "op": "interpolate_structures",
+        "top_moving_sites_1based": [int(i)+1 for i in top],
         "n_images": n_images, "x_values": xs,
         "dq_amu_ang": round(dq, 4),
         "q_values_amu_ang": [round(x * dq, 4) for x in xs],

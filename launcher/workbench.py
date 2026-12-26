@@ -34,7 +34,7 @@ SHELL = r"""<!doctype html>
 </style>
 <script>
 // Seed opencode's client-side state before its iframe boots: register the workspace so the session history is
-// visible, open the sidebar once, and default the interface language to English.
+// visible, open the sidebar once, and open the interface in English.
 (function () {
   try {
     var DIR = "__WORKSPACE__";
@@ -53,7 +53,7 @@ SHELL = r"""<!doctype html>
     if (localStorage.getItem(LKEY) === null)
       localStorage.setItem(LKEY, JSON.stringify({ sidebar: { opened: true, width: 300, workspaces: {}, workspacesDefault: false } }));
     var LANG = "opencode.global.dat:language";
-    if (localStorage.getItem(LANG) === null) localStorage.setItem(LANG, JSON.stringify({ locale: "en" }));
+    localStorage.setItem(LANG, JSON.stringify({ locale: "en" }));
   } catch (e) {}
 })();
 </script></head>

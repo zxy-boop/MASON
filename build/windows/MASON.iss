@@ -1,10 +1,10 @@
 ; Inno Setup script: MASON installer for Windows (x64). Compiled by the GitHub Actions workflow with ISCC.
 ; The installation directory is chosen by the user (default C:\Program Files\MASON); per-user data lives in %APPDATA%\MASON.
 #define MyAppName "MASON"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppExeName "MASON.exe"
 #ifndef SourceDir
-  #define SourceDir "..\..\dist\MASON-1.0.2-windows-x64"
+  #define SourceDir "..\..\dist\MASON-1.0.3-windows-x64"
 #endif
 
 [Setup]

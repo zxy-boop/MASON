@@ -79,6 +79,9 @@ def search(*, elements=None, exclude_elements=None, chemsys=None, formula=None, 
     key = key or api_key()
     if not key:
         raise MPError("no Materials Project API key (MP_API_KEY)")
+    from .matdb import _as_range
+    if limit < 1:
+        raise ValueError("limit must be positive")
     p: dict[str, Any] = {"_fields": ",".join(SUMMARY_FIELDS), "_limit": int(limit), "_skip": 0}
     if elements: p["elements"] = ",".join(elements)
     if exclude_elements: p["exclude_elements"] = ",".join(exclude_elements)
@@ -89,7 +92,7 @@ def search(*, elements=None, exclude_elements=None, chemsys=None, formula=None, 
     for name, rng in (("band_gap", band_gap), ("energy_above_hull", energy_above_hull), ("nsites", nsites), ("nelements", nelements)):
         if rng is None:
             continue
-        lo, hi = (rng, rng) if isinstance(rng, (int, float)) else (rng[0], rng[1])
+        lo, hi = _as_range(rng)
         p[f"{name}_min"] = lo; p[f"{name}_max"] = hi
     if is_metal is not None: p["is_metal"] = "true" if is_metal else "false"
     if theoretical is not None: p["theoretical"] = "true" if theoretical else "false"

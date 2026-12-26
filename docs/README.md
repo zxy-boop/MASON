@@ -14,12 +14,14 @@ to be installed. The only thing you provide is access to a language model.
 
 | Platform | File | Install |
 |---|---|---|
-| macOS (Apple Silicon) | `MASON-1.0.2-macos-arm64.dmg` | Open the dmg and drag **MASON.app** to Applications (or to any other folder). Start it from there, not from the mounted image. The app is not notarized: if macOS blocks the first launch, right-click → Open, or allow it under System Settings → Privacy & Security. |
-| Windows 10/11 (x64) | `MASON-1.0.2-windows-x64-setup.exe` | Run the installer and choose the installation folder (default `C:\Program Files\MASON`). It creates Start-menu entries (MASON, MASON --setup, README, Uninstall). |
-| Windows, portable | `MASON-1.0.2-windows-x64.zip` | Unzip into any folder and double-click **MASON.exe** (or **MASON.bat**). No installation, no registry entries. |
-| Linux (x64) | `MASON-1.0.2-linux-x64.tar.gz` | `tar xzf` the archive, then either run `./MASON` in place or `./install.sh [DIR]` to install to a folder of your choice (default `~/.local/opt/MASON`, adds a `MASON` command and a desktop entry). |
+| macOS (Apple Silicon) | `MASON-1.0.3-macos-arm64.dmg` | Open the dmg and drag **MASON.app** to Applications (or to any other folder). Start it from there, not from the mounted image. The app is not notarized: if macOS blocks the first launch, right-click → Open, or allow it under System Settings → Privacy & Security. |
+| Windows 10/11 (x64) | `MASON-1.0.3-windows-x64-setup.exe` | Run the installer and choose the installation folder (default `C:\Program Files\MASON`). It creates Start-menu entries (MASON, MASON --setup, README, Uninstall). |
+| Windows, portable | `MASON-1.0.3-windows-x64.zip` | Unzip into any folder and double-click **MASON.exe** (or **MASON.bat**). No installation, no registry entries. |
+| Linux (x64) | `MASON-1.0.3-linux-x64.tar.gz` | `tar xzf` the archive, then either run `./MASON` in place or `./install.sh [DIR]` to install to a folder of your choice (default `~/.local/opt/MASON`, adds a `MASON` command and a desktop entry). |
 
-MASON never writes into its installation folder. Configuration and data live in per-user folders:
+The workbench opens in English. You can still describe structures in your preferred language.
+On Linux, use a dedicated installation folder. The installer keeps the previous installation in a sibling folder on upgrade and refuses to replace unrelated files.
+The bundled Linux runtime targets x86-64 systems with glibc 2.34 or newer. Configuration and data live in per-user folders:
 
 | | macOS | Windows | Linux |
 |---|---|---|---|

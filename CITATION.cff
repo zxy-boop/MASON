@@ -1,8 +1,8 @@
 cff-version: 1.2.0
 message: "If you use MASON, please cite it as below."
 title: "MASON: Materials Atomistic Structure builder Operated in Natural language"
-version: 1.0.2
-date-released: 2026-09-17
+version: 1.0.3
+date-released: 2026-12-26
 license: MIT
 repository-code: "https://github.com/zxy-boop/MASON"
 authors:

@@ -14,9 +14,9 @@ front end and the structure viewer; only access to a language model is required)
 
 | Platform | File |
 |---|---|
-| macOS (Apple Silicon) | `MASON-1.0.2-macos-arm64.dmg` |
-| Windows 10/11 (x64), portable | `MASON-1.0.2-windows-x64.zip` |
-| Linux (x64) | `MASON-1.0.2-linux-x64.tar.gz` |
+| macOS (Apple Silicon) | `MASON-1.0.3-macos-arm64.dmg` |
+| Windows 10/11 (x64), portable | `MASON-1.0.3-windows-x64.zip` |
+| Linux (x64) | `MASON-1.0.3-linux-x64.tar.gz` |
 
 SHA-256 checksums are listed in `SHA256SUMS.txt` attached to each release.
 
@@ -53,3 +53,7 @@ See [CITATION.cff](CITATION.cff) for a machine-readable citation.
 ## License
 
 MASON is released under the [MIT License](LICENSE).
+
+## Changes in 1.0.3
+
+See [behavior changes and regression tests](docs/audit.md) before reproducing earlier results.

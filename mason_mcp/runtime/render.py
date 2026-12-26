@@ -266,13 +266,10 @@ if (typeof $3Dmol === "undefined") {{
   // READS like "37th O" — the ambiguity that replaced the wrong atom. Labels
   // now show BOTH numberings, 1-based, matching the tool site specs exactly:
   //   "O37 · #69"  = 37th O atom = global site 69.
-  const _all = model.selectedAtoms({{}}).slice().sort((x, y) => x.serial - y.serial);
-  const _cnt = {{}}, _dual = {{}};
-  _all.forEach(at => {{
-    _cnt[at.elem] = (_cnt[at.elem] || 0) + 1;
-    _dual[at.serial] = `${{at.elem}}${{_cnt[at.elem]}} · #${{at.serial + 1}}`;
-  }});
-  const text = a => _dual[a.serial] || `${{a.elem}} #${{a.serial + 1}}`;
+  // CIF boundary copies share the original atom label. The serial of a
+  // displayed periodic image is not a valid index in the saved structure.
+  const _dual = {site_labels};
+  const text = a => _dual[a.atom] || a.elem;
   const style = {{backgroundColor: "#222", fontColor: "white", fontSize: 12,
                   backgroundOpacity: 0.8}};
   viewer.setHoverable({{}}, true,
@@ -465,7 +462,13 @@ def render_html(structure: Structure, path: str | Path, title: str = "structure"
     # legend counts = the REAL composition (boundary images excluded)
     counts = json.dumps({el: int(n) for el, n in
                          sorted(structure.composition.get_el_amt_dict().items())})
+    labels, nth = {}, {}
+    for i, site in enumerate(structure):
+        el = site.specie.symbol
+        nth[el] = nth.get(el, 0) + 1
+        labels[f"{site.specie}{i}"] = f"{el}{nth[el]} · #{i+1}"
     path.write_text(_HTML_TEMPLATE.format(title=title, cif=cif, lattice=lattice,
+                                          site_labels=json.dumps(labels),
                                           counts=counts, lift=json.dumps(round(lift, 3)),
                                           script_url=script_url or CDN_3DMOL),
                     encoding="utf-8")

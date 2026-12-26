@@ -1,7 +1,10 @@
 #!/bin/zsh
 # Assemble MASON.app (arm64) and a dmg. Run on macOS. Requires: cache/ downloads, build/macos-arm64/runtime/python prepared.
 set -e
-APP=/Users/joyzhang/Projects/mason-app; B=$APP/build/macos-arm64; V=1.0.2
+APP=$(cd "$(dirname "$0")/.." && pwd)
+B=$APP/build/macos-arm64
+V=$(sed -n 's/^version = "\(.*\)"/\1/p' "$APP/pyproject.toml")
+test -n "$V"
 mkdir -p $B/runtime $B/dist
 # opencode binary
 if [ ! -x $B/runtime/opencode ]; then
@@ -12,6 +15,27 @@ fi
 BUNDLE=$B/dist/MASON.app; rm -rf $BUNDLE; mkdir -p $BUNDLE/Contents/MacOS $BUNDLE/Contents/Resources
 R=$BUNDLE/Contents/Resources
 cp -R $B/runtime $R/runtime
+# Refresh MASON even when the cached Python runtime contains an earlier version.
+P=$R/runtime/python
+SP=$P/lib/python3.12/site-packages
+wheel_dir=$(mktemp -d)
+trap 'rm -rf "$wheel_dir"' EXIT
+if [[ -n "$MASON_WHEEL" ]]; then
+  wheel=$MASON_WHEEL
+else
+  "$P/bin/python3" -IB -m pip wheel --no-deps -w "$wheel_dir" "$APP"
+  wheel=$wheel_dir/mason_mcp-$V-py3-none-any.whl
+fi
+"$P/bin/python3" -IB -m pip install --no-compile --no-deps --no-index --target "$wheel_dir/site" "$wheel"
+rm -rf "$SP/mason_mcp" "$SP"/mason_mcp-*.dist-info(N)
+mv "$wheel_dir/site/mason_mcp" "$wheel_dir/site/mason_mcp-$V.dist-info" "$SP/"
+for command in mason-mcp mason-viewer; do
+  entry=main
+  if [[ $command == mason-viewer ]]; then entry=static_main; fi
+  printf '%s\n' '#!/bin/sh' 'HERE="$(cd "$(dirname "$0")" && pwd)"' "exec \"\$HERE/python3\" -IB -c 'from mason_mcp.server import $entry; $entry()' \"\$@\"" > "$P/bin/$command"
+  chmod +x "$P/bin/$command"
+done
+"$P/bin/python3" -IB -c 'import sys,mason_mcp; assert mason_mcp.__version__ == sys.argv[1]' "$V"
 cp -R $APP/launcher $R/launcher; cp -R $APP/docs $R/docs; cp -R $APP/examples $R/examples
 # the .app executable opens a Terminal window running the launcher (the setup wizard needs a terminal)
 cat > $BUNDLE/Contents/MacOS/MASON <<'EOF'
@@ -40,7 +64,7 @@ cat > $BUNDLE/Contents/Info.plist <<EOF
 EOF
 [ -f $APP/build/MASON.icns ] && cp $APP/build/MASON.icns $R/MASON.icns
 # clean-up of the python runtime inside the bundle (tests, caches)
-find $R/runtime/python -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
+find $R -name "__pycache__" -type d -prune -exec rm -rf {} + 2>/dev/null || true
 # dmg
 DMG=$B/dist/MASON-$V-macos-arm64.dmg; rm -f $DMG
 stage=$(mktemp -d); cp -R $BUNDLE $stage/; ln -s /Applications $stage/Applications

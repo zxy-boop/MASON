@@ -74,10 +74,14 @@ def _as_range(value: Sequence[float] | float | int | None) -> tuple[float, float
     if value is None:
         return None
     if isinstance(value, (int, float)):
-        return float(value), float(value)
+        value = [value, value]
     if len(value) != 2:
         raise ValueError(f"range filter must be [min, max], got {value!r}")
-    return float(value[0]), float(value[1])
+    import math
+    lo, hi = map(float, value)
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo <= hi):
+        raise ValueError("range requires finite min <= max")
+    return lo, hi
 
 
 def _in_range(value: Any, bounds: tuple[float, float] | None) -> bool:
@@ -134,15 +138,17 @@ _build_lock = threading.Lock()  # concurrent first calls must build once, not fi
 
 
 def _artifact_candidates(db: Path) -> list[Path]:
+    import hashlib
     name = db.name + ".sqlite"
+    source_id = hashlib.sha256(str(db.resolve()).encode()).hexdigest()[:16]
     fallback = Path(os.environ.get(INDEX_ENV_VAR)
                     or Path.home() / ".cache" / "seed-mcp")
-    return [db.parent / name, fallback / name]
+    return [db.parent / name, fallback / f"{source_id}-{name}"]
 
 
 def _source_meta(db: Path) -> dict[str, str]:
     st = db.stat()
-    return {"schema_version": str(SCHEMA_VERSION),
+    return {"schema_version": str(SCHEMA_VERSION), "source_path": str(db.resolve()),
             "source_size": str(st.st_size), "source_mtime_ns": str(st.st_mtime_ns)}
 
 
@@ -316,8 +322,9 @@ def search(
             continue
 
         rows.append(_summary_row(doc))
-        if len(rows) >= limit:
+        if len(rows) > limit:
             # file order is stable, so "the first `limit` matches" is deterministic
+            rows.pop()
             truncated = True
             break
 
@@ -378,7 +385,8 @@ def _search_sqlite(artifact: Path, *, required, rejected, chemsys_norm, id_set,
             if rejected and rejected & doc_elements:
                 continue
             rows.append(_record_to_summary(record[:-1]))
-            if len(rows) >= limit:
+            if len(rows) > limit:
+                rows.pop()
                 truncated = True
                 break
     finally:

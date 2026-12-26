@@ -1,6 +1,6 @@
 [project]
 name = "mason-mcp"
-version = "1.0.2"
+version = "1.0.3"
 description = "MASON: deterministic atomistic structure-building tools over MCP"
 requires-python = ">=3.10"
 dependencies = ["mcp>=1.0,<2", "pymatgen>=2024.1", "ase>=3.22", "numpy>=1.24", "scipy>=1.10"]

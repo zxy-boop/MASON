@@ -11,23 +11,29 @@ ANGLE_RANGE = (20.0, 160.0)
 SLAB_MIN_VACUUM = 10.0  # Å
 
 
-def validate_geometry(structure: Structure, calc_type: str = "generic") -> dict:
+def validate_geometry(structure: Structure, calc_type: str = "generic", *, expected_layers=None,
+                      expected_top=None, expected_bottom=None) -> dict:
     """Deterministic sanity checks. calc_type: generic | slab | surface."""
     issues: list[str] = []
     n_checks = 0
 
-    # 1. overlapping sites (pymatgen validity guard)
+    if expected_layers is not None and (
+        isinstance(expected_layers, bool) or not isinstance(expected_layers, (int, np.integer))
+        or expected_layers < 1
+    ):
+        raise ValueError("expected_layers must be a positive integer plane count, e.g. 18")
+    if calc_type not in ("generic", "surface", "slab", "bulk"):
+        raise ValueError("calc_type must be generic, bulk, slab or surface")
+    if (not len(structure) or not np.isfinite(structure.frac_coords).all()
+            or not np.isfinite(structure.lattice.matrix).all() or structure.volume < 1e-9):
+        return {"valid": False, "issues": ["empty, non-finite or singular structure"],
+                "n_checks": 1, "calc_type": calc_type}
+    # Include periodic self images without allocating an N x N matrix.
     n_checks += 1
-    if len(structure) > 1:
-        dm = structure.distance_matrix
-        np.fill_diagonal(dm, np.inf)
-        dmin = float(dm.min())
-        if dmin < MIN_SITE_DIST:
-            i, j = np.unravel_index(int(dm.argmin()), dm.shape)
-            issues.append(
-                f"overlapping sites: {structure[int(i)].specie}{int(i)}–"
-                f"{structure[int(j)].specie}{int(j)} at {dmin:.3f} Å (< {MIN_SITE_DIST} Å)"
-            )
+    ii, jj, _, dist = structure.get_neighbor_list(MIN_SITE_DIST)
+    if len(dist) and np.min(dist) < MIN_SITE_DIST:
+        k = np.argmin(dist)
+        issues.append(f"overlapping sites #{ii[k]+1} and #{jj[k]+1} at {dist[k]:.4f} Å")
 
     # 2. degenerate lattice angles
     n_checks += 1
@@ -50,7 +56,7 @@ def validate_geometry(structure: Structure, calc_type: str = "generic") -> dict:
         if any(x < -tol or x >= 1.0 + tol for x in f)
     ]
     if outside:
-        preview = ", ".join(str(i) for i in outside[:5])
+        preview = ", ".join(str(i+1) for i in outside[:5])
         issues.append(
             f"{len(outside)} atom(s) outside the unit cell (fractional coords "
             f"beyond [0,1)): sites {preview}{'…' if len(outside) > 5 else ''} — "
@@ -58,15 +64,32 @@ def validate_geometry(structure: Structure, calc_type: str = "generic") -> dict:
         )
 
     # 5. slab-specific: vacuum thickness
-    if calc_type in ("slab", "surface"):
+    surface = {}
+    if calc_type in ("slab", "surface") or any(
+            v is not None for v in (expected_top, expected_bottom, expected_layers)):
         n_checks += 1
-        z = [s.coords[2] for s in structure]
-        vacuum = float(structure.lattice.c) - (max(z) - min(z))
-        if vacuum < SLAB_MIN_VACUUM:
+        from .io import normal_clearance, slab_layers
+        vacuum = normal_clearance(structure)
+        layers = slab_layers(structure)
+        surface["n_layers"] = len(layers)
+        if expected_layers is not None:
+            n_checks += 1
+            if len(layers) != expected_layers:
+                issues.append(f"expected {expected_layers} planes, found {len(layers)}")
+        for face, layer, target in (("top", layers[-1], expected_top),
+                                    ("bottom", layers[0], expected_bottom)):
+            species = sorted({el.symbol for i in layer for el in structure[int(i)].species})
+            surface[face+"_species"] = species
+            if target is not None:
+                n_checks += 1
+                if species != [target]:
+                    issues.append(f"expected {face} {target}, found {species}")
+        if vacuum < SLAB_MIN_VACUUM - 1e-7:
             issues.append(f"thin vacuum: {vacuum:.2f} Å (< {SLAB_MIN_VACUUM} Å) — "
                           f"periodic slab images will interact")
 
     return {
+        **surface,
         "valid": not issues,
         "issues": issues,
         "n_checks": n_checks,
@@ -76,6 +99,8 @@ def validate_geometry(structure: Structure, calc_type: str = "generic") -> dict:
 
 def analyze_symmetry(structure: Structure, symprec: float = 0.1) -> dict:
     """Spacegroup + inequivalent-site summary via spglib."""
+    if not np.isfinite(symprec) or symprec <= 0:
+        raise ValueError("symprec must be finite and positive")
     sga = SpacegroupAnalyzer(structure, symprec=symprec)
     sym = sga.get_symmetrized_structure()
     return {

@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import numpy as np
 
 from pymatgen.core import Structure
 
@@ -45,6 +48,17 @@ def save(structure: Structure, path: str | Path, fmt: str | None = None) -> Path
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fmt = (fmt or _infer_fmt(path)).lower()
+    if not len(structure) or not np.isfinite(structure.frac_coords).all():
+        raise ValueError("cannot save empty or non-finite coordinates")
+    # Same filesystem, same final suffix, no partial output on writer failure.
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        pending = Path(tmp) / path.name
+        _write(structure, pending, fmt)
+        pending.replace(path)
+    return path
+
+
+def _write(structure, path, fmt):
     if fmt in _PMG_WRITE:
         if fmt in ("vasp", "poscar"):
             structure = structure.get_sorted_structure()
@@ -54,7 +68,6 @@ def save(structure: Structure, path: str | Path, fmt: str | None = None) -> Path
         from pymatgen.io.ase import AseAtomsAdaptor
 
         ase.io.write(str(path), AseAtomsAdaptor.get_atoms(structure), format=fmt)
-    return path
 
 
 def _infer_fmt(path: Path) -> str:
@@ -62,6 +75,32 @@ def _infer_fmt(path: Path) -> str:
     if suffix in ("vasp", ""):
         return "poscar"
     return suffix
+
+
+def slab_normal(structure: Structure) -> np.ndarray:
+    """Unit normal to the a,b plane pointing towards increasing fractional c."""
+    a, b, c = structure.lattice.matrix
+    normal = np.cross(a, b)
+    if normal @ c < 0:
+        normal = -normal
+    return normal / np.linalg.norm(normal)
+
+
+def slab_layers(structure: Structure, tol: float = 0.5) -> list[list[int]]:
+    """Group contiguous planes from bottom to top by normal separation in Å."""
+    if not len(structure):
+        return []
+    heights = structure.cart_coords @ slab_normal(structure)
+    order = np.argsort(heights, kind="stable")
+    cuts = np.flatnonzero(np.diff(heights[order]) > tol + 1e-9) + 1
+    return [layer.tolist() for layer in np.split(order, cuts)]
+
+
+def normal_clearance(structure):
+    """Separation between contiguous slabs measured normal to a,b."""
+    mat = structure.lattice.matrix
+    height = structure.volume / np.linalg.norm(np.cross(*mat[:2]))
+    return float(height * (1 - np.ptp(structure.frac_coords[:, 2])))
 
 
 def describe(structure: Structure) -> dict:
@@ -74,12 +113,12 @@ def describe(structure: Structure) -> dict:
         "formula": comp.reduced_formula,
         "formula_full": str(comp.formula),
         "n_sites": len(structure),
-        "species": {str(el): int(n) for el, n in sorted(comp.items(), key=lambda kv: str(kv[0]))},
+        "species": {str(el): int(n) if float(n).is_integer() else float(n) for el, n in sorted(comp.items(), key=lambda kv: str(kv[0]))},
         "lattice": {
             "abc": [round(x, 4) for x in lat.abc],
             "angles": [round(x, 2) for x in lat.angles],
             "volume": round(lat.volume, 4),
         },
         "slab_z_span": z_span,
-        "vacuum_along_c": round(lat.c - z_span, 4),
+        "vacuum_along_c": round(normal_clearance(structure), 4) if z else None,
     }

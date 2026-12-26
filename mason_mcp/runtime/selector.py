@@ -27,15 +27,25 @@ def valid_token(token: str) -> bool:
     return bool(_TOKEN_RE.match(token or ""))
 
 
+def _publish(path, body, encoding="utf-8"):
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=path.parent) as tmp:
+        pending = Path(tmp) / path.name
+        pending.write_text(body, encoding=encoding)
+        pending.replace(path)
+
+
 def record_selection(token: str, candidate: int, strain_method: str,
                      orthogonal_cell: bool) -> Path:
     """Persist a user's choice (called by the static-server endpoint)."""
     if not valid_token(token):
         raise ValueError("invalid selection token")
+    if int(candidate) < 0:
+        raise ValueError("invalid candidate")
     if strain_method not in ("film", "substrate", "average"):
         raise ValueError("invalid strain_method")
     path = _selection_dir() / f"{token}.json"
-    path.write_text(json.dumps({
+    _publish(path, json.dumps({
         "token": token,
         "candidate": int(candidate),
         "strain_method": strain_method,
@@ -191,7 +201,7 @@ def record_survey_meta(token: str, rows: list[dict]) -> Path:
     if not valid_token(token):
         raise ValueError("invalid selection token")
     path = _selection_dir() / f"{token}.meta.json"
-    path.write_text(json.dumps({"token": token, "candidates": rows},
+    _publish(path, json.dumps({"token": token, "candidates": rows},
                                indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -456,7 +466,7 @@ def record_atom_selection(token: str, indices: list[int]) -> Path:
     if not clean or any(i < 0 for i in clean):
         raise ValueError("indices must be a non-empty list of non-negative integers")
     path = _selection_dir() / f"{token}.json"
-    path.write_text(json.dumps({"token": token, "kind": "atoms",
+    _publish(path, json.dumps({"token": token, "kind": "atoms",
                                 "indices": clean}, indent=2) + "\n",
                     encoding="utf-8")
     return path
@@ -558,7 +568,7 @@ function restyle() {
   viewer.render();
   const arr = [...SEL].sort((a, b) => a - b);
   document.getElementById('count').textContent = `${arr.length} / ${DATA.sites.length} atoms selected`;
-  document.getElementById('idx').textContent = arr.join(", ") || "(none)";
+  document.getElementById('idx').textContent = arr.map(i => "#" + (i+1)).join(", ") || "(none)";
   document.getElementById('go').disabled = arr.length === 0;
   Object.keys(byEl).forEach(el => {
     const all = byEl[el].every(i => SEL.has(i));
@@ -598,7 +608,7 @@ document.getElementById('go').onclick = async () => {
     st.textContent = `Recorded ${arr.length} atoms. The agent is waiting and will continue automatically.`;
   } catch (e) {
     st.className = 'err';
-    st.textContent = `Could not send the selection (${e}). Tell the agent directly: continue with atom indices ${arr.join(',')}.`;
+    st.textContent = `Could not send the selection (${e}). Tell the agent directly: continue with sites ${arr.map(i => '#'+(i+1)).join(',')}.`;
   }
 };
 viewer.zoomTo();

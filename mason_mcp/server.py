@@ -14,8 +14,10 @@ import shutil
 import time
 import urllib.parse
 from pathlib import Path
+from typing import Annotated, Literal
 
 from mcp.server.fastmcp import FastMCP
+from pydantic import Field
 
 from .runtime import io as sio
 from .runtime import matdb, ops, render as srender, selector as sselector, validate as sval, mpapi
@@ -321,6 +323,8 @@ def _out(input_path: str, op: str, output_path: str | None) -> Path:
 def _artifacts(structure, out: Path) -> dict:
     """Every structure-producing tool also emits an interactive HTML twin
     (3Dmol viewer) next to the POSCAR, so humans can always inspect the result."""
+    if out.suffix.lower() in (".vasp", ".poscar", ""):
+        structure = structure.get_sorted_structure()
     html = srender.render_html(structure, out.with_suffix(".html"), title=out.stem,
                                script_url=_asset_url())
     result = {"artifact": str(out.resolve()), "interactive_html": str(html.resolve())}
@@ -427,6 +431,7 @@ def list_twist_pairs(
     s = sio.load(input_path)
     survey = ops.list_twist_pairs(s, max_index=max_index, max_atoms=max_atoms)
     key = f"twist|{input_path}|{max_index}|{max_atoms}"
+    key += hashlib.sha256(Path(input_path).read_bytes()).hexdigest()
     token = "twsel_" + hashlib.sha1(key.encode()).hexdigest()[:12]
     p = Path(input_path)
     page = p.with_name(f"{p.stem}_twist_pairs.html")
@@ -541,6 +546,9 @@ def list_twist_matches(
         s, angle_deg, layer2=l2, angle_tol=angle_tol,
         max_area=max_area, max_strain=max_strain, limit=limit)
     key = f"twistzsl|{input_path}|{layer2_path}|{angle_deg}|{angle_tol}|{max_area}|{max_strain}"
+    key += hashlib.sha256(Path(input_path).read_bytes()).hexdigest()
+    if layer2_path:
+        key += hashlib.sha256(Path(layer2_path).read_bytes()).hexdigest()
     token = "twsel_" + hashlib.sha1(key.encode()).hexdigest()[:12]
     p = Path(input_path)
     page = p.with_name(f"{p.stem}_twist_matches.html")
@@ -639,30 +647,28 @@ def generate_slab(
     fix_bottom_fraction: float = 0.5,
     n_layers: int | None = None,
     output_path: str | None = None,
+    layer_policy: str = "top",
+    fixed_bottom_layers: int | None = None,
+    repeat: list[int] | None = None,
 ) -> dict:
     """Cut a surface slab from a bulk structure along `miller` (e.g. [1,1,1]).
-    Enumerates all distinct terminations; `termination` selects one (see
-    all_termination_shifts in the result). Sizes in Å.
-    `n_layers` keeps only the top n atomic planes of the generated slab (planes
-    are z-clustered): use it for an exact plane count, e.g. a single layer of a
-    layered material (MoS2 monolayer: n_layers=3 for S-Mo-S; graphene from
-    graphite: n_layers=1). The result reports n_layers (planes found).
-    The TOTAL vacuum equals min_vacuum_size EXACTLY (expert rule: 12-15 Å
-    suffices — don't ask for more without an explicit user request).
-    Expert rule: the bottom half of the slab's layers comes back FROZEN
-    (selective dynamics F F F) so relaxations optimize only the surface
-    side — the result reports fixed_layers/fixed_atoms; pass
-    fix_bottom_fraction=0 only when the USER explicitly wants a fully free
-    slab (e.g. a symmetric two-sided relaxation).
-    IMPORTANT: do NOT pass `align` — leave it at the default "bottom" (slab at the
-    cell base, all vacuum above; this project's convention). Only pass
-    align='center' if the USER explicitly asks for a centered slab."""
+    termination is zero-based. min_slab_size (>0 Å) sets the starting
+    thickness. For exact n_layers the parent grows automatically and keeps
+    the selected TOP n atomic planes (successive z gaps >0.5 Å separate planes).
+    Check top_species, bottom_species and retained_planes_1based in the result.
+    Use layer_policy="tightest" only for compact layer groups such as S-Mo-S,
+    as it may discard the chosen termination. Total vacuum is min_vacuum_size
+    in Å. align="bottom" places the base at z=0. The lowest floor(n_layers *
+    fix_bottom_fraction) planes are frozen (default half, 0 disables).
+    fixed_bottom_layers overrides this fraction with an exact count.
+    Optional repeat=[na,nb] expands the primitive surface cell in-plane."""
     bulk = sio.load(input_path)
     slab, summary = ops.generate_slab(
         bulk, miller,
         min_slab_size=min_slab_size, min_vacuum_size=min_vacuum_size,
         termination=termination, symmetrize=symmetrize, align=align,
-        fix_bottom_fraction=fix_bottom_fraction, n_layers=n_layers,
+        fix_bottom_fraction=fix_bottom_fraction, n_layers=n_layers, layer_policy=layer_policy,
+        fixed_bottom_layers=fixed_bottom_layers, repeat=repeat,
     )
     out = sio.save(slab, _out(input_path, "slab", output_path))
     return {**summary, **_artifacts(slab, out), **sio.describe(slab)}
@@ -689,21 +695,20 @@ def cap_slab_bottom(input_path: str, layers: int = 1,
 
 
 @mcp.tool()
-def set_selective_dynamics(input_path: str, mode: str = "bottom_half",
+def set_selective_dynamics(input_path: str,
+                           mode: Literal["bottom_half", "bottom_layers", "center_layers",
+                                         "z_window", "indices", "clear"] = "bottom_half",
                            n_layers: int | None = None,
                            z_window: list[float] | None = None,
                            indices: list[str | int] | None = None,
                            output_path: str | None = None) -> dict:
-    """Set which slab atoms are FROZEN (selective dynamics) by convention —
-    NEVER hand-edit POSCAR text for this. Modes: "bottom_half" (step-195
-    default), "bottom_layers"/"center_layers" (+n_layers; center default 2 =
-    symmetric-slab central-bilayer convention), "z_window" ([zlo,zhi] Å),
-    "indices" (site specs in the viewer's dual numbering, step 262, always
-    1-based: "O37" = 37th O, "#69" or 69 = global site 69 — pass the user's own
-    wording verbatim, never convert numberings yourself).
-    The selection is frozen F F F, everything else relaxes T T T; existing
-    flags are replaced wholesale. Saving goes through sio (species stay
-    grouped, coordinates stay consistent)."""
+    """Replace the atomic constraints. Use mode="clear" alone to free all atoms.
+    Layer modes count planes along the surface normal: bottom_half (default),
+    bottom_layers (n_layers defaults to 1), center_layers (defaults to 2).
+    z_window selects Cartesian z in [zlo, zhi] Å. For indices, provide a
+    non-empty list of 1-based sites: "O37" is the 37th O, "#69" or 69 is
+    global site 69. Keep the user's numbering. Selected atoms are fixed in
+    all directions and all others are free."""
     s = sio.load(input_path)
     indices0 = rt_sites.resolve_sites(s, indices) if indices else None
     new, summary = ops.set_selective_dynamics(
@@ -729,11 +734,16 @@ def add_vacuum(input_path: str, vacuum: float, force: bool = False,
 
 
 def _interface_token(film_path, substrate_path, film_miller, substrate_miller,
-                     max_area, max_strain, termination) -> str:
+                     max_area, max_strain, termination, film_thickness, substrate_thickness,
+                     film_planes=None, substrate_planes=None) -> str:
     import hashlib
 
-    key = f"{film_path}|{substrate_path}|{film_miller}|{substrate_miller}|{max_area}|{max_strain}|{termination}"
-    return "ifsel_" + hashlib.sha1(key.encode()).hexdigest()[:12]
+    files = [(str(Path(f).resolve()), hashlib.sha256(Path(f).read_bytes()).hexdigest())
+             for f in (film_path, substrate_path)]
+    key = json.dumps([files, film_miller, substrate_miller, float(max_area),
+                      float(max_strain), termination, float(film_thickness),
+                      float(substrate_thickness), film_planes, substrate_planes])
+    return "ifsel_" + hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
 def _miller_tag(miller) -> str:
@@ -755,18 +765,21 @@ def _survey_page_path(film_path, substrate_path, film_miller, substrate_miller,
 
 def _interface_survey(film_path, substrate_path, film_miller, substrate_miller,
                       film_thickness, substrate_thickness, max_area, max_strain,
-                      termination, limit) -> dict:
+                      termination, limit, film_planes=None, substrate_planes=None,
+                      gap=2.0, vacuum=15.0) -> dict:
     film = sio.load(film_path)
     substrate = sio.load(substrate_path)
     survey = ops.list_interface_matches(
         film, substrate, film_miller, substrate_miller,
         film_thickness=film_thickness, substrate_thickness=substrate_thickness,
         max_area=max_area, max_strain=max_strain,
-        termination=termination, limit=limit,
+        termination=termination, limit=limit, film_planes=film_planes,
+        substrate_planes=substrate_planes, gap=gap, vacuum=vacuum,
     )
     # Interactive selector page (deterministic token from the survey inputs).
     token = _interface_token(film_path, substrate_path, film_miller,
-                             substrate_miller, max_area, max_strain, termination)
+                             substrate_miller, max_area, max_strain, termination,
+                             film_thickness, substrate_thickness, film_planes, substrate_planes)
     fp, sp = Path(film_path), Path(substrate_path)
     page = _survey_page_path(film_path, substrate_path, film_miller,
                              substrate_miller, termination)
@@ -777,8 +790,10 @@ def _interface_survey(film_path, substrate_path, film_miller, substrate_miller,
     # user saw (candidate ordering AND the n_atoms estimates depend on them).
     # make_interface inherits them by default so the built structure matches
     # the survey row the user picked (expert ruling, step 94).
-    page.with_suffix(".params.json").write_text(json.dumps({
+    sselector._publish(page.with_suffix(".params.json"), json.dumps({
         "selection_token": token,
+        "shown": survey["shown"],
+        "film_planes": film_planes, "substrate_planes": substrate_planes,
         "film_thickness": film_thickness,
         "substrate_thickness": substrate_thickness,
         "max_area": max_area,
@@ -814,16 +829,24 @@ def list_interface_matches(
     max_strain: float = 0.05,
     termination: int = 0,
     limit: int = 20,
+    film_planes: int | None = None,
+    substrate_planes: int | None = None,
 ) -> dict:
     """Survey ZSL lattice-match candidates BEFORE building an interface:
-    per candidate the von Mises strain, atom count, in-plane cell (a, b, gamma),
+    Supply bulk inputs, not vacuum-padded slabs. *_thickness uses Miller plane
+    repeats, NOT atomic planes. Optional film_planes and substrate_planes
+    override thickness with exact atomic plane counts (full repeats only).
+    Check *_contact in the result. ZSL tolerances are 0.09 area ratio, 0.03
+    length, 0.01 angle, bidirectional=False. max_area in Å² on both sides,
+    max_strain as a fraction.
+    Per candidate the von Mises strain, atom count, in-plane cell (a, b, gamma),
     area, and film-vs-substrate mismatch components (e11/e22/dgamma). Present
     the trade-off (small strain vs small cell) to the user and let them pick;
     the row's `candidate` index feeds make_interface(candidate=...) directly."""
     return _interface_survey(film_path, substrate_path, film_miller,
                              substrate_miller, film_thickness,
                              substrate_thickness, max_area, max_strain,
-                             termination, limit)
+                             termination, limit, film_planes, substrate_planes)
 
 
 @mcp.tool()
@@ -844,7 +867,8 @@ def select_atoms(
     s = sio.load(structure_path)
     if preselect not in ("none", "all", "d_block"):
         raise ValueError('preselect must be "none", "all" or "d_block"')
-    key = f"atoms|{structure_path}|{purpose}"
+    key = f"atoms|{structure_path}|{purpose}|{preselect}"
+    key += hashlib.sha256(Path(structure_path).read_bytes()).hexdigest()
     token = "atsel_" + hashlib.sha1(key.encode()).hexdigest()[:12]
     p = Path(structure_path)
     page = p.with_name(f"{p.stem}_atomsel.html")
@@ -879,8 +903,8 @@ def read_atom_selection(selection_token: str, wait_seconds: float = 0) -> dict:
         choice = sselector.read_atom_selection(selection_token)
         if choice is not None:
             return {"status": "selected", **choice,
-                    "next_step": "Use these site indices in the follow-up analysis "
-                                 "(e.g. pass them as site_indices)."}
+                    "sites_1based": [i+1 for i in choice["indices"]],
+                    "next_step": "Use sites_1based for MASON site arguments. Legacy indices are zero-based."}
         if time.monotonic() >= deadline:
             break
         time.sleep(1.0)
@@ -946,6 +970,8 @@ def make_interface(
     selection_policy: str = "ask",
     inherit_survey_params: bool = True,
     auto_atom_budget: int = 500,
+    film_planes: int | None = None,
+    substrate_planes: int | None = None,
 ) -> dict:
     """Build a film/substrate heterostructure with automatic coincidence-lattice
     (ZSL) matching — handles large unit-cell mismatch (e.g. SiC on Si).
@@ -975,15 +1001,21 @@ def make_interface(
     numbers behind the pick. Physics gates (verify_inputs etc.) are never
     bypassed by auto mode.
 
-    SURVEY PARAM INHERITANCE (default on): when a survey exists for this
-    orientation, the build inherits the survey's film/substrate thickness,
+    SURVEY PARAM INHERITANCE (manual choices only, default on): a survey for this
+    orientation supplies the film/substrate thickness,
     max_area, max_strain and termination, so the structure matches the
     survey rows the user saw (candidate ordering AND atom counts depend on
     them). Pass inherit_survey_params=False only when the user explicitly
     asks to rebuild with different geometry — and prefer re-running
     list_interface_matches instead, so the user picks from the new pool.
 
-    Thicknesses in layers, gap/vacuum in Å. `candidate` indexes the
+    Supply bulk inputs, not vacuum-padded slabs. *_thickness uses Miller plane
+    repeats, NOT atomic planes. Optional film_planes and substrate_planes
+    override thickness with exact atomic plane counts (full repeats only).
+    Check *_contact in the result. ZSL tolerances are 0.09 area ratio, 0.03
+    length, 0.01 angle, bidirectional=False. max_area in Å² on both sides,
+    max_strain as a fraction.
+    gap/vacuum in Å. `candidate` indexes the
     list_interface_matches ordering.
     `strain_method` decides who absorbs the mismatch: "film" (default),
     "substrate", or "average" (split evenly) — result reports the per-side
@@ -996,16 +1028,32 @@ def make_interface(
                                     substrate_miller, termination)
     inherited = None
     params_file = survey_page.with_suffix(".params.json")
-    if inherit_survey_params and params_file.is_file():
-        inherited = json.loads(params_file.read_text(encoding="utf-8"))
-        film_thickness = inherited.get("film_thickness", film_thickness)
-        substrate_thickness = inherited.get("substrate_thickness",
-                                            substrate_thickness)
-        max_area = inherited.get("max_area", max_area)
-        max_strain = inherited.get("max_strain", max_strain)
-        termination = inherited.get("termination", termination)
+    if selection_policy not in ("ask", "auto") or auto_atom_budget < 1:
+        raise ValueError("selection_policy must be ask or auto, auto_atom_budget must be positive")
+    try:
+        prior = json.loads(params_file.read_text(encoding="utf-8")) if params_file.is_file() else {}
+    except json.JSONDecodeError:
+        prior = {}
+    required = {"selection_token", "max_area", "max_strain", "film_thickness", "substrate_thickness"}
+    if not isinstance(prior, dict) or not required.issubset(prior):
+        prior = {}
+    if inherit_survey_params and prior and survey_page.is_file() and selection_policy != "auto":
+        saved = _interface_token(film_path, substrate_path, film_miller, substrate_miller,
+                                 prior["max_area"], prior["max_strain"], termination,
+                                 prior["film_thickness"], prior["substrate_thickness"],
+                                 prior.get("film_planes"), prior.get("substrate_planes"))
+        if saved == prior.get("selection_token"):
+            inherited = prior
+            film_thickness = prior["film_thickness"]
+            substrate_thickness = prior["substrate_thickness"]
+            if film_planes is None:
+                film_planes = prior.get("film_planes")
+            if substrate_planes is None:
+                substrate_planes = prior.get("substrate_planes")
+            max_area, max_strain = prior["max_area"], prior["max_strain"]
     token = _interface_token(film_path, substrate_path, film_miller,
-                             substrate_miller, max_area, max_strain, termination)
+                             substrate_miller, max_area, max_strain, termination,
+                             film_thickness, substrate_thickness, film_planes, substrate_planes)
     recorded = sselector.read_selection(token)
 
     def _gate():
@@ -1013,7 +1061,7 @@ def make_interface(
         survey = _interface_survey(
             film_path, substrate_path, film_miller, substrate_miller,
             film_thickness, substrate_thickness, max_area, max_strain,
-            termination, 20,
+            termination, 20, film_planes, substrate_planes, gap, vacuum,
         )
         survey["status"] = "needs_selection"
         survey["next_step"] = (
@@ -1028,8 +1076,9 @@ def make_interface(
         )
         return survey
 
-    if recorded is not None:
-        candidate = int(recorded.get("candidate", candidate))
+    if (recorded is not None and selection_policy != "auto" and token == prior.get("selection_token")
+            and 0 <= recorded.get("candidate", -1) < prior.get("shown", 0)):
+        candidate = int(recorded["candidate"])
         strain_method = recorded.get("strain_method", strain_method) or strain_method
         orthogonal_cell = bool(recorded.get("orthogonal_cell", orthogonal_cell))
         applied_selection = recorded
@@ -1037,31 +1086,38 @@ def make_interface(
         survey = _interface_survey(
             film_path, substrate_path, film_miller, substrate_miller,
             film_thickness, substrate_thickness, max_area, max_strain,
-            termination, 20,
+            termination, 2**31-1, film_planes, substrate_planes, gap, vacuum,
         )
         pool = survey.get("candidates") or []
         if not pool:
             return {**survey, "status": "no_candidates",
                     "next_step": "No lattice match within max_strain/max_area; loosen them or change orientations."}
-        within_budget = [c for c in pool if c["n_atoms"] <= auto_atom_budget]
+
+        def atom_count(row):
+            doubles = (orthogonal_cell and min(abs(row["gamma_deg"]-a) for a in (60, 120)) < 1
+                       and abs(row["in_plane_ab"][0]-row["in_plane_ab"][1]) < 0.02*max(row["in_plane_ab"]))
+            return row["n_atoms"] * (2 if doubles else 1)
+
+        within_budget = [c for c in pool if atom_count(c) <= auto_atom_budget]
         best = min(within_budget or pool,
-                   key=lambda c: (c["von_mises_strain_pct"], c["n_atoms"]))
+                   key=lambda c: (c["von_mises_strain_pct"], atom_count(c)))
         candidate = int(best["candidate"])
         applied_selection = {
             "policy": ("auto: min von Mises strain, tie-break min atoms, "
                        f"among candidates <= {auto_atom_budget} atoms"),
             "candidate": candidate,
             "von_mises_strain_pct": best["von_mises_strain_pct"],
-            "n_atoms": best["n_atoms"],
+            "n_atoms": atom_count(best),
             "strain_method": strain_method,
             "selector_html": survey.get("selector_html"),
         }
         if not within_budget:
             applied_selection["atom_budget_exceeded"] = (
                 f"no candidate <= {auto_atom_budget} atoms (smallest: "
-                f"{min(c['n_atoms'] for c in pool)}); policy ran on the full "
+                f"{min(atom_count(c) for c in pool)}); policy ran on the full "
                 "pool — consider other orientations or a smaller max_area")
-    elif candidate >= 0 and survey_page.is_file():
+    elif (0 <= candidate < prior.get("shown", 0) and survey_page.is_file()
+          and token == prior.get("selection_token")):
         # explicit chat choice, and the options were demonstrably shown first
         applied_selection = {"candidate": candidate, "strain_method": strain_method,
                              "source": "explicit candidate (survey already shown)"}
@@ -1076,6 +1132,7 @@ def make_interface(
         gap=gap, vacuum=vacuum, max_area=max_area, max_strain=max_strain,
         termination=termination, candidate=candidate,
         orthogonal_cell=orthogonal_cell, strain_method=strain_method,
+        film_planes=film_planes, substrate_planes=substrate_planes,
     )
     fp, sp = Path(film_path), Path(substrate_path)
     out = Path(output_path) if output_path else fp.with_name(
@@ -1085,7 +1142,7 @@ def make_interface(
     result["applied_selection"] = applied_selection
     if inherited is not None:
         result["survey_params_inherited"] = {
-            k: inherited[k] for k in ("film_thickness", "substrate_thickness",
+            k: inherited[k] for k in ("film_thickness", "substrate_thickness", "film_planes", "substrate_planes",
                                       "max_area", "max_strain", "termination")
             if k in inherited}
     if "policy" in applied_selection:
@@ -1100,19 +1157,21 @@ def make_interface(
 @mcp.tool()
 def make_vacancy(input_path: str, element: str | None = None,
                  site: str | int | None = None,
-                 symprec: float = 0.1, output_path: str | None = None) -> dict:
+                 symprec: float = 0.1, output_path: str | None = None,
+                 surface: str | None = None) -> dict:
     """Remove one atom: by `site` spec, or the first symmetry-inequivalent site
-    of `element` (spglib Wyckoff classes; deterministic).
+    of `element` (deterministic spglib Wyckoff classes). Alternatively,
+    surface="top" or "bottom" removes the first matching atom of that plane
+    (optional element filter). Use an explicit site for inequivalent sites.
     `site` accepts EXACTLY the viewer's dual numbering (step 262, always 1-based):
     "O37" = the 37th O atom, "#69" or 69 = global site 69. Pass the user's own
     wording verbatim — never convert between numberings yourself."""
     s = sio.load(input_path)
     index0 = rt_sites.resolve_site(s, site) if site is not None else None
-    picked = rt_sites.site_label(s, index0) if index0 is not None else None
-    new, summary = ops.make_vacancy(s, element=element, index=index0, symprec=symprec)
+    new, summary = ops.make_vacancy(s, element=element, index=index0, symprec=symprec, surface=surface)
+    picked = rt_sites.site_label(s, summary["removed_index"])
     out = sio.save(new, _out(input_path, "vacancy", output_path))
-    if picked:
-        summary = {**summary, "resolved_site": picked}
+    summary["resolved_site"] = picked
     return {**summary, **_artifacts(new, out), **sio.describe(new)}
 
 
@@ -1266,6 +1325,8 @@ def passivate_surface(
     which: str = "all",
     expected_coordination: dict | None = None,
     output_path: str | None = None,
+    neighbor_cutoff: float | None = None,
+    bond_length: float | None = None,
 ) -> dict:
     """Saturate dangling bonds with a monoatomic passivant (default H).
 
@@ -1276,7 +1337,9 @@ def passivate_surface(
     (default: both faces + internal defects) | "top" | "bottom". Placement:
     one missing bond -> opposite the existing-bond sum; two missing -> exact
     tetrahedral completion pair (Si(001) SiH2 dihydride). X-H distance =
-    covalent radii sum. Sites the geometry cannot decide (no neighbors, >=3
+    covalent radii sum. Optional neighbor_cutoff (single-element host pairs)
+    and bond_length (host-passivant) override these defaults in Å. Face is
+    determined by the host mid-height. Sites the geometry cannot decide (no neighbors, >=3
     missing bonds, degenerate directions) are returned in `unpassivated` —
     the tool never guesses; report them to the user. Always follow with
     validate_geometry; positions are ideal starting points for relaxation,
@@ -1284,7 +1347,8 @@ def passivate_surface(
     s = sio.load(input_path)
     new, summary = ops.passivate_surface(
         s, passivant=passivant, tolerance=tolerance, which=which,
-        expected_coordination=expected_coordination,
+        expected_coordination=expected_coordination, neighbor_cutoff=neighbor_cutoff,
+        bond_length=bond_length,
     )
     out = sio.save(new, _out(input_path, "passivated", output_path))
     return {**summary, **_artifacts(new, out), **sio.describe(new)}
@@ -1315,8 +1379,11 @@ def substitute_atom(
         inequivalent_class=inequivalent_class, symprec=symprec,
     )
     out = sio.save(new, _out(input_path, "sub", output_path))
-    if picked:
-        summary = {**summary, "resolved_site": picked}
+    idx = summary["index"]
+    summary["resolved_site"] = picked or rt_sites.site_label(s, idx)
+    if out.suffix.lower() in (".vasp", ".poscar", ""):
+        order = sorted(range(len(new)), key=lambda j: new[j])
+        summary["output_site_1based"] = order.index(idx)+1
     return {**summary, **_artifacts(new, out), **sio.describe(new)}
 
 
@@ -1409,15 +1476,29 @@ def list_inequivalent_sites(path: str, symprec: float = 0.1) -> dict:
     """List symmetry-inequivalent site classes (element, multiplicity, representative index)."""
     s = sio.load(path)
     classes = ops.list_inequivalent_sites(s, symprec=symprec)
-    return {"n_classes": len(classes), "classes": classes}
+    for row in classes:
+        row["representative_site"] = rt_sites.site_label(s, row["rep_index"])
+        row["sites_1based"] = [i+1 for i in row["indices"]]
+    return {"n_classes": len(classes), "classes": classes,
+            "note": "Use sites_1based with tools. Legacy indices and rep_index are zero-based."}
 
 
 @mcp.tool()
-def validate_geometry(path: str, calc_type: str = "generic") -> dict:
+def validate_geometry(path: str, calc_type: str = "generic",
+                      expected_layers: Annotated[int, Field(
+                          gt=0, description="Number of atomic planes, e.g. 18. Omit if unknown."
+                      )] | None = None,
+                      expected_top: str | None = None, expected_bottom: str | None = None) -> dict:
     """Sanity-check a structure (overlaps, degenerate lattice, thin vacuum).
-    calc_type: generic | slab. Returns {valid, issues[]}."""
+    calc_type: generic | bulk | slab | surface. Set expected_layers to the
+    positive integer number of atomic planes (e.g. 18), or omit it if unknown.
+    The tool groups planes along the surface normal with a fixed 0.5 Å tolerance.
+    expected_top and expected_bottom each specify a single element. Any of
+    these expectations enables slab checks. Lateral registry and bulk stacking
+    are not checked."""
     s = sio.load(path)
-    return sval.validate_geometry(s, calc_type=calc_type)
+    return sval.validate_geometry(s, calc_type=calc_type, expected_layers=expected_layers,
+                                  expected_top=expected_top, expected_bottom=expected_bottom)
 
 
 @mcp.tool()
@@ -1492,6 +1573,8 @@ def render_structure(
 
     s = sio.load(input_path)
     p = Path(input_path)
+    if repeat is not None and (len(repeat) != 3 or min(repeat) < 1):
+        raise ValueError("repeat must contain three positive integers")
     if fmt == "png":
         out = Path(output_path) if output_path else p.with_suffix(".png")
         srender.render_png(s, out, rotation=rotation,
@@ -1506,6 +1589,8 @@ def render_structure(
         # inline image → multimodal agent sees the structure in the tool result
         return [Image(path=str(out)), summary]
     if fmt == "html":
+        if repeat is not None and repeat != [1, 1, 1]:
+            s, _ = ops.make_supercell(s, repeat)
         out = Path(output_path) if output_path else p.with_suffix(".html")
         srender.render_html(s, out, title=p.stem, script_url=_asset_url())
         result = {"op": "render_structure", "fmt": fmt,

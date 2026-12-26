@@ -34,7 +34,7 @@ def site_label(structure, index0: int) -> str:
 
 def resolve_site(structure, spec) -> int:
     """Resolve a site spec to the internal 0-based index (validating hard)."""
-    if spec is None:
+    if spec is None or isinstance(spec, bool):
         raise ValueError("no site given (accepted forms: 'O37', '#69' or 69)")
     if isinstance(spec, int) or (isinstance(spec, str) and spec.strip().isdigit()):
         n = int(spec)
