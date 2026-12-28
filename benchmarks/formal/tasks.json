@@ -1,0 +1,28 @@
+{
+  "T9b": {
+    "id": "T9b",
+    "inputs": [
+      "Si510.vasp"
+    ],
+    "output": "hydrogenated.vasp",
+    "prompt": "Passivate only the upper face of the provided unrelaxed high-index Si(510) slab in inputs/Si510.vasp with atomic hydrogen. The in-plane supercell is oblique. Each undercoordinated Si above the mid-height of the Si slab must recover ideal tetrahedral coordination, whether it requires one or two H. Use a 2.6 angstrom Si-Si neighbour cutoff and the full in-plane periodicity. Place H along the missing bulk bond directions, at a Si-H distance of 1.420 angstrom. Leave the bottom face bare. Preserve all Si positions and the input lattice. Do not relax or constrain any atoms. Write hydrogenated.vasp and report the numbers of SiH and SiH2 sites, the number of added H, the shortest H-H distance under periodicity, and the maximum angular deviation of the completed tetrahedra from the ideal tetrahedral angle."
+  },
+  "T8a": {
+    "id": "T8a",
+    "inputs": [
+      "sic_conventional_input.vasp",
+      "si_bulk.vasp"
+    ],
+    "output": "interface.vasp",
+    "prompt": "Use inputs/sic_conventional_input.vasp as the upper film and inputs/si_bulk.vasp as the lower substrate to construct a commensurate SiC(001)/Si(001) heterostructure. Use 16 atomic planes for the SiC film and 20 atomic planes for the Si substrate, with the C-terminated face of SiC toward the interface. Search two-dimensional integer superlattices of area at most 280 square angstrom, allowing in-plane rotation, under the following fixed ZSL search definition: max_area_ratio_tol=0.09, max_length_tol=0.03, max_angle_tol=0.01, and bidirectional=False; these tolerances are fractions, not percentages. Retain candidates with film-to-substrate von Mises strain at most 4 percent and total atom count at most 540. Here von Mises strain means the three-dimensional deviatoric invariant of the Green-Lagrange strain for the film-to-substrate match, with the z component allowed to be zero. Select the candidate with the lowest strain rounded to six decimal places, then the fewest atoms; physically duplicate candidates are equivalent. Keep the substrate in-plane lattice unchanged and apply all mismatch strain to SiC. Set the normal gap between the two sides to 2.35 angstrom and the total vacuum from the top surface to the next periodic substrate to 18 angstrom. Do not relax; leave all atoms free. Write interface.vasp and report the strain on each side, atom count on each side, matching area, and gap. Candidate selection is fully authorized; do not ask the user. Use a,b in xy, c normal to the surface, with substrate below film in the primary cell. Use primitive (001) surface nets for ZSL; apply the area cap to both cells. Either lateral origin of each slab is acceptable."
+  },
+  "T3b": {
+    "id": "T3b",
+    "inputs": [
+      "sic_conventional_input.vasp"
+    ],
+    "output": "Si_top.vasp",
+    "second": "C_top.vasp",
+    "prompt": "Use inputs/sic_conventional_input.vasp to build both inequivalent bulk truncations of zincblende 3C-SiC along the same oriented +[111] normal of the input cell. One slab must end in Si at the top, the other in C; do not just flip the first slab. For each, start from a stoichiometric 18 consecutive atomic-plane slab (9 planes of each element). Use a 2 by 2 expansion of the primitive (111) surface lattice. Preserve the bulk layer spacings and lateral stacking. Remove exactly one atom from the outermost top plane in each expanded slab (any equivalent site); no other deletions, reconstruction, passivation or relaxation. Fix exactly the lowest 5 atomic planes in all directions. All remaining atoms are free. Use a and b in xy, c normal to the surface, bottom at z=0 and exactly 15 angstrom total periodic vacuum. Write both Si_top.vasp and C_top.vasp, named by the remaining top species. Report the stoichiometry, bottom and top species, slab thickness and frozen count for each."
+  }
+}

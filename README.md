@@ -47,6 +47,7 @@ MASON uses a local installation of Chrome, Edge or Chromium with WebGL.
 - [User manual](docs/README.md) covers installation, model setup, example requests, the tool list and troubleshooting.
 - [Getting started](docs/tutorial.html) walks through three requests using the sample structures. Open the HTML file in a browser.
 - [Modeling parameters and geometry checks](docs/audit.md) explains layer counts, site numbering, interface selection and validation.
+- [Structure-building benchmark](benchmarks/) provides the full prompts, input structures, evaluation criteria and validation scripts for the three tasks in Section 4.2.
 
 ## Run from source
 
