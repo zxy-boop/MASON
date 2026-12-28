@@ -17,7 +17,8 @@ a{color:#1e6f63}
 
 <h2>Step 1 · Configure a model in the terminal</h2>
 <div class="card">
-<p>MASON has no built-in language model. On the first launch a wizard in the terminal asks which model to use, sends one test request to it and prints the answer. It then asks for an optional Materials Project key and for the folder that will hold your structures (default <code>~/Documents/MASON</code>). The configuration and the keys are kept in the per-user configuration folder (macOS <code>~/Library/Application Support/MASON</code>, Windows <code>%APPDATA%\MASON</code>, Linux <code>~/.config/MASON</code>).</p>
+<p>Choose a model provider in the setup wizard. Enter a key if the provider requires one. The wizard sends a test request and displays the reply. You can also defer setup and connect a model in the workbench.</p>
+
 <ol>
 <li><span class="k">1–6</span><b>OpenAI, Anthropic, Google, xAI, Mistral, DeepSeek</b>: API key, then a model from the list (or any model id typed by hand).</li>
 <li><span class="k">7–10</span><b>Alibaba (Qwen), Moonshot (Kimi), Zhipu (GLM), MiniMax</b>: choose the China or the international endpoint, then the key and the model.</li>
@@ -25,16 +26,16 @@ a{color:#1e6f63}
 <li><span class="k">13</span><b>Ollama</b>: run <code>ollama pull qwen3.6:27b</code> first, then enter the model name. Models of 27B parameters or more with a 64k context are recommended.</li>
 <li><span class="k">14</span>Configure later in the web interface.</li>
 </ol>
-<p>Non-thinking models (deepseek-flash, gpt-5.6, claude-sonnet-5, gemini-3.8-flash, qwen3.8-flash, glm-5.3-flash) build a structure in seconds; long-thinking models take minutes per structure.</p>
 <p>The wizard then asks for an optional <b>Materials Project API key</b> (free at <a href="https://next-materialsproject.org/api">next-materialsproject.org/api</a>). It enables the two database tools that look up known crystals online; the wizard tests it with one query. Press Enter to skip.</p>
+<p>Choose a workspace for your structures. The default is the <code>MASON</code> folder in your Documents directory. The <code>examples/</code> folder contains the sample files used below.</p>
 <p>To change the model, run <code>MASON --setup</code>. To check that the configured model answers, run <code>MASON --test</code>. To see the current configuration, run <code>MASON --config</code>.</p>
 </div>
 
 <h2>Step 2 · The workbench</h2>
 <ul>
-<li>The terminal prints the addresses and the browser opens the workbench (by default <a href="http://127.0.0.1:4096/workbench">http://127.0.0.1:4096/workbench</a>; if the port is taken, the next free one is used): the conversation on the left, the structure viewer on the right. The <b>MASON</b> agent and your model are preselected under the input box. If the page shows "Add project" instead, use the full URL printed in the terminal.</li>
-<li>Every structure the agent builds comes with a link; clicking it shows the structure in the viewer pane, where it can be rotated, zoomed and inspected atom by atom. Selection pages for interface candidates or atoms open in the same pane.</li>
-<li>All files are written to the workspace folder you chose; sample structures are in its <code>examples/</code> subfolder. Every structure the agent renders appears in the viewer pane automatically.</li>
+<li>MASON opens the workbench in your browser. If you see “Add project”, open the full workbench URL printed in the terminal.</li>
+<li>Enter a request in the conversation on the left. The viewer on the right shows rendered structures and lets you select atoms and compare interface candidates.</li>
+<li>Rotate or zoom in the viewer, then choose <b>Settings → Save PNG</b> to save the current view.</li>
 </ul>
 
 <h2>Step 3 · Try three requests</h2>
@@ -45,7 +46,7 @@ fix the bottom two layers, save it as pt111_4l.vasp and render it.</pre>
 <pre>Using pt111_4l.vasp, expand to a 3×3 surface cell, list the adsorption sites,
 put CO (C end down, 2.0 Å) on the fcc hollow, keep 15 Å vacuum, check the geometry and render it.</pre>
 </div>
-<p>Say what you want (orientation, layers, vacuum, site, thresholds); no tool names are needed. The agent reads, builds, validates and renders, and ends with a summary of the files and the key numbers.</p>
+<p>Use your own words to specify the surface orientation, layer count, vacuum thickness and adsorption site. The agent chooses the tools. Inspect the result in the viewer and check the structure files in your workspace.</p>
 
 <h2>What MASON can build</h2>
 <ul>

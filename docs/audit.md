@@ -1,25 +1,86 @@
-# Changes in MASON 1.0.3
+# Modeling parameters and geometry checks
 
-This release retains all 39 tool names. Use the same version and input parameters when reproducing structures.
+Use these settings to specify which atoms and layers a tool should modify.
+To reproduce a structure, keep the input files, tool parameters and MASON
+version with the output.
 
-- The workbench opens in English, including when the browser previously saved another interface language.
-- To release all atomic constraints, use mode="clear" in set_selective_dynamics. Plane selection and geometry checks use the surface normal. The z_window selector still uses Cartesian z.
-- In validate_geometry, expected_layers is a positive integer plane count. Omit it if unknown.
+## Slab thickness and termination
 
-## Changes affecting reproducibility
+With `generate_slab`, set `n_layers` to the number of atomic planes you want.
+MASON increases the parent slab thickness if necessary and keeps the top
+`n_layers` planes by default. A gap greater than 0.5 Å separates adjacent
+planes. For rumpled surfaces and high-index cuts, compare the plane count
+with the atomic coordinates.
 
-- generate_slab keeps the top n atomic planes by default. It increases the parent thickness when necessary. To reproduce the compact window used in 1.0.2, set layer_policy to tightest and start with a sufficiently thick slab. A gap greater than 0.5 Å separates neighboring planes. Inspect the counts and termination after cutting. For rumpled structures and high-index cuts, check this convention against the actual coordinates. Optional repeat and fixed_bottom_layers control in-plane repeats and the exact number of frozen planes. An explicit layer count overrides the frozen fraction.
-- make_vacancy accepts surface set to top or bottom. This selects the first matching atom in the outermost plane. Specify the site explicitly when the plane has inequivalent sites. Site specifications and sites_1based use one-based numbering. Legacy indices, rep_index, removed_index and site_index fields retain their original zero-based convention. POSCAR grouping can change numbering between files.
-- For interface matching use bulk inputs. film_thickness and substrate_thickness keep their original repeat convention. film_planes and substrate_planes request exact atomic planes and take precedence. Only whole repeats are supported. Survey rows report contact species, both plane counts and both atom counts. Recreate a survey after changing its inputs. Manual selection inherits compatible settings by default. Auto mode uses the supplied parameters and checks the full list. The existing budget fallback remains advisory. Check atom_budget_exceeded before accepting a result.
-- passivate_surface can use a neighbor_cutoff in Å for one host element and an explicit bond_length in Å. Face selection uses the midpoint of the host slab. Check unpassivated and compare the actual bond geometry with the intended coordination.
-- validate_geometry can check expected_layers and single-element expected_top and expected_bottom for a contiguous slab. It checks basic geometry. Bulk registry, energetic stability and electrostatic polarity require separate checks. Formal polarity requires oxidation states.
-- Fixed-cell interpolation uses the shortest Cartesian displacement under periodicity. As before, endpoint atom order must match. For diffusion paths where the desired route is longer, specify intermediate images separately.
+- For a compact group of planes such as S–Mo–S, use `layer_policy="tightest"`.
+  This can change the termination. Check `top_species` and `bottom_species` after cutting.
+- Use `repeat=[3,3]` for a 3 × 3 in-plane supercell.
+- Set `fixed_bottom_layers` to freeze an exact number of bottom planes.
+  This value takes precedence over `fix_bottom_fraction`.
 
-## Verification
+## Atom selection, constraints and vacancies
 
-Run from the project root in an environment with the package dependencies.
+Site arguments use one-based numbering. For example, `"O3"` selects the third
+oxygen atom and `"#3"` selects the third atom in the file. Use `sites_1based`
+when passing a selection to another tool. The output fields `indices`,
+`rep_index`, `removed_index` and `site_index` use zero-based numbering.
+Check the numbering after saving a POSCAR because grouping atoms by element
+can change their order.
 
-    python -B -m unittest discover -s tests
-    python -B tests/all_tools.py
+- In `set_selective_dynamics`, layer modes count planes along the surface normal.
+  The `z_window` selector uses Cartesian z coordinates in Å. Use `mode="clear"`
+  to release all constraints.
+- In `make_vacancy`, use `surface="top"` or `surface="bottom"` to remove the
+  first matching atom in the outermost plane. If the plane contains
+  inequivalent sites, specify the atom with `site`.
 
-The second command starts a fresh local MCP service and checks all 39 tools over stdio using temporary files and a local Materials Project fixture. No model or API key is required.
+## Surface passivation
+
+Set `which="top"` or `which="bottom"` in `passivate_surface` to treat one face.
+MASON uses the midpoint of the host slab to distinguish the two
+faces. For a single host element, you can specify `neighbor_cutoff` in Å.
+Use `bond_length` to set the passivating bond length in Å. Inspect
+`unpassivated` and check the coordination of the surface atoms.
+
+## Interface matching
+
+Start with bulk structures and run `list_interface_matches`. Compare the
+contact species, plane counts, atom counts and strain for each candidate.
+
+- `film_thickness` and `substrate_thickness` count repeats. To specify exact
+  plane counts, set `film_planes` and `substrate_planes`. These take precedence
+  and must correspond to whole repeats.
+- For manual selection, `make_interface` uses the matching parameters from
+  the survey by default. Repeat the survey if you change the inputs.
+- With `selection_policy="auto"`, MASON chooses the lowest von Mises strain
+  within the atom budget and breaks ties by choosing the smaller cell.
+  If no candidate fits, MASON searches the full list. Check
+  `atom_budget_exceeded` before accepting the result.
+
+## Geometry validation
+
+For a contiguous slab, give `validate_geometry` a positive integer
+`expected_layers` if you know the plane count. Set `expected_top` and
+`expected_bottom` to one element each to check the terminations.
+Check lateral registry, bulk stacking, energetic stability and electrostatic
+polarity separately. A formal polarity analysis requires oxidation states.
+
+## Interpolation
+
+For fixed-cell interpolation, `interpolate_structures` uses the shortest
+Cartesian displacement under periodic boundary conditions. Keep the atom
+order identical in both endpoints. Supply intermediate structures if the
+intended diffusion path follows a longer route.
+
+## Running the tests
+
+Install the package dependencies and run these commands from the repository root.
+
+```bash
+python -B -m unittest discover -s tests
+python -B tests/all_tools.py
+```
+
+The second command starts a local MCP server and checks all 39 tools over
+stdio with temporary files and local sample data. It requires no language
+model or API key.

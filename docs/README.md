@@ -1,24 +1,25 @@
-# MASON — Materials Atomistic Structure builder Operated in Natural language
+# MASON user manual
 
-MASON is a toolkit of 39 deterministic structure-building tools for first-principles calculations, exposed to a
-language-model agent through the Model Context Protocol (MCP). You describe the structure you need in natural
-language; the agent calls the MASON tools step by step, every step is written to disk with a validation report,
-and the result opens in the structure viewer next to the conversation.
-
-Each package contains its own Python runtime, the MASON tools, the opencode agent and the viewer. Connect your language model at first launch. Automated PNG export also needs a local Chromium-based browser.
-
----
+Describe an atomistic structure in natural language and inspect the result in the
+workbench. OpenCode connects your language model to 39 MASON tools through the
+Model Context Protocol (MCP). The tools build structures, analyze their geometry
+and prepare views for inspection.
 
 ## 1. Install
 
-| Platform | File | Install |
-|---|---|---|
-| macOS (Apple Silicon) | `MASON-1.0.4-macos-arm64.dmg` | Open the dmg and drag **MASON.app** to Applications (or to any other folder). Start it from there, not from the mounted image. The app is not notarized: if macOS blocks the first launch, right-click → Open, or allow it under System Settings → Privacy & Security. |
-| Windows 10/11 (x64) | `MASON-1.0.4-windows-x64-setup.exe` | Run the installer and choose the installation folder (default `C:\Program Files\MASON`). It creates Start-menu entries (MASON, MASON --setup, README, Uninstall). |
-| Windows, portable | `MASON-1.0.4-windows-x64.zip` | Unzip into any folder and double-click **MASON.exe** (or **MASON.bat**). No installation, no registry entries. |
-| Linux (x64) | `MASON-1.0.4-linux-x64.tar.gz` | `tar xzf` the archive, then either run `./MASON` in place or `./install.sh [DIR]` to install to a folder of your choice (default `~/.local/opt/MASON`, adds a `MASON` command and a desktop entry). |
+Choose the package for your operating system from
+[GitHub Releases](https://github.com/zxy-boop/MASON/releases/latest).
+Each package includes Python, the MASON tools, OpenCode and the structure viewer.
+You can connect a hosted model or use a local model through Ollama.
 
-The workbench opens in English. You can still describe structures in your preferred language.
+| Platform | Filename ending | Installation |
+|---|---|---|
+| macOS (Apple Silicon) | `-macos-arm64.dmg` | Open the disk image and drag **MASON.app** to Applications (or to any other folder). Start it from there, not from the mounted image. The app is not notarized: if macOS blocks the first launch, right-click → Open, or allow it under System Settings → Privacy & Security. |
+| Windows 10/11 (x64) | `-windows-x64-setup.exe` | Run the installer and choose the installation folder (default `C:\Program Files\MASON`). It creates Start-menu entries (MASON, MASON --setup, README, Uninstall). |
+| Windows, portable | `-windows-x64.zip` | Unzip into any folder and double-click **MASON.exe** (or **MASON.bat**). No installation, no registry entries. |
+| Linux (x64) | `-linux-x64.tar.gz` | `tar xzf` the archive, then either run `./MASON` in place or `./install.sh [DIR]` to install to a folder of your choice (default `~/.local/opt/MASON`, adds a `MASON` command and a desktop entry). |
+
+The workbench opens in English. You can describe structures in your preferred language.
 On Linux, use a dedicated installation folder. The installer keeps the previous installation in a sibling folder on upgrade and refuses to replace unrelated files.
 The bundled Linux runtime targets x86-64 systems with glibc 2.34 or newer. Configuration and data live in per-user folders:
 
@@ -27,18 +28,25 @@ The bundled Linux runtime targets x86-64 systems with glibc 2.34 or newer. Confi
 | Configuration, keys, logs | `~/Library/Application Support/MASON` | `%APPDATA%\MASON` | `~/.config/MASON` |
 | Workspace (your structures) | chosen in the wizard, default `~/Documents/MASON` | chosen in the wizard, default `Documents\MASON` | chosen in the wizard, default `~/Documents/MASON` |
 
-Change the workspace any time with `MASON --setup` or `MASON --workspace DIR`. Uninstall: delete the app
-(macOS), run *Uninstall MASON* from the Start menu (Windows) or `uninstall.sh` (Linux); the configuration
-and workspace folders are kept unless you delete them yourself.
+Change the workspace with `MASON --setup` or `MASON --workspace DIR`.
 
-## 2. First run: configure a model in the terminal
+To uninstall MASON, delete the macOS app, run *Uninstall MASON* from the Windows
+Start menu or run `uninstall.sh` on Linux. For the portable Windows package,
+delete the extracted folder. Your configuration and workspace remain in place.
 
-The first launch opens a setup wizard in the terminal (three steps: model, Materials Project key, workspace folder).
-Every menu accepts a number or a part of the name (for example `deepseek`), keys show one `*` per character while
-you type (pasting works), and the wizard sends one real request to the model and prints the answer, so you can see
-that the connection works before the interface opens. Ctrl-C cancels without changing anything. The providers offered are
+## 2. First run
 
-| # | Provider | Key variable | Models offered (any other model id of the provider can be typed) |
+The terminal opens a setup wizard. Select a provider by number or name, enter
+an API key if the provider requires one and choose a model. The wizard masks the
+key as you type. It sends a test request to the model and displays the reply.
+To defer model setup, choose **Configure later in the web interface**.
+
+Next, choose whether to enable online crystal searches and select a workspace
+for your structures.
+
+### Model providers
+
+| # | Provider | Key variable | Suggested model IDs (you can also enter an ID) |
 |---|---|---|---|
 | 1 | OpenAI | `OPENAI_API_KEY` | gpt-5.6, gpt-6-astra, gpt-5.5, gpt-5.4, gpt-5.4-mini |
 | 2 | Anthropic (Claude) | `ANTHROPIC_API_KEY` | claude-sonnet-5, claude-opus-5, claude-fable-5-1, claude-opus-4-8, claude-sonnet-4-6, claude-haiku-4-5 |
@@ -55,20 +63,15 @@ that the connection works before the interface opens. Ctrl-C cancels without cha
 | 13 | Ollama (models running on this computer) | none | any model pulled with `ollama pull`; 27B parameters or more with a 64k context recommended |
 | 14 | Configure later in the web interface | | |
 
-Models that spend a long time thinking before every tool call (for example deepseek-v4-pro or the "pro" tiers of
-other providers) make a structure take minutes; the non-thinking tiers (deepseek-flash, gpt-5.6, claude-sonnet-5,
-gemini-3.8-flash, qwen3.8-flash, glm-5.3-flash) answer in seconds and are sufficient for structure building.
+### Database access and configuration
 
-After the model, the wizard asks for an optional **Materials Project API key**. It is needed only by the two
-database tools (`search_materials`, `get_material`), which look up known crystals online; the wizard tests the
-key with one query and prints the entries it returns. Get a free key from https://next-materialsproject.org/api
-(Dashboard → API key). Press Enter to skip; all other tools work without it.
+Only `search_materials` and `get_material` need a [Materials Project API key](https://next-materialsproject.org/api)
+for online access. If you enter a key, the wizard checks it with a query.
+Press Enter to skip this step when working with local structures.
 
-The wizard writes the model configuration to `opencode.json` and keeps the keys in `secrets.json` (file mode 600),
-both in the configuration folder listed above. They are exported to the services as environment variables
-(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY` or `DEEPSEEK_API_KEY`, and `MP_API_KEY`) when MASON starts; they are never
-written into the configuration and never uploaded anywhere else.
-Only the provider you configured is offered in the model list of the interface (`enabled_providers`).
+MASON saves model settings in `opencode.json` and API keys in `secrets.json`
+in the configuration folder listed above. At startup, it passes the keys to
+the relevant services as environment variables. Keep `secrets.json` private.
 
 Useful commands:
 
@@ -80,9 +83,8 @@ MASON --port 5000 preferred port for the workbench page (if a port is taken, the
 MASON --workspace DIR  use another folder for the structures
 ```
 
-How to be sure that your model is the one answering: the wizard and `MASON --test` print the model name returned
-by the API together with its reply; the model name is also shown under the input box of the conversation, and
-your provider's usage page shows the requests.
+To check which model answered, compare the model name in the response from
+`MASON --test` with the name below the conversation input box.
 
 Example `opencode.json` for DeepSeek:
 
@@ -106,56 +108,79 @@ Example `opencode.json` for DeepSeek:
 { "env": { "DEEPSEEK_API_KEY": "sk-...", "MP_API_KEY": "..." } }
 ```
 
-`model` is written as `<provider>/<model id>`; the provider ids are the ones opencode resolves itself
+`model` is written as `<provider>/<model id>`; OpenCode recognizes the provider IDs
 (`openai`, `anthropic`, `google`, `xai`, `mistral`, `deepseek`, `alibaba` / `alibaba-cn`, `moonshotai` /
 `moonshotai-cn`, `zai` / `zhipuai`, `minimax` / `minimax-cn`, `volcengine`, `openrouter`) plus the local `ollama` entry.
 
-## 3. Use
+## 3. Build and inspect a structure
 
-After the start-up the terminal prints the addresses and the browser opens the MASON workbench (by default **http://127.0.0.1:4096/workbench**; if that port is taken, the next free port is used and printed): the conversation
-on the left, the structure viewer on the right. The MASON agent and your model are preselected under the input
-box. The workspace folder you chose already contains sample structures in `examples/` (bulk Si, Pt, Cu, Ni and
-3C-SiC, a MoS₂ monolayer and graphene).
+The terminal displays the workbench URL and MASON opens it in your browser.
+The default is **http://127.0.0.1:4096/workbench**. If that port is busy, use
+the address printed in the terminal.
 
-Type requests in everyday language, for example:
+The conversation appears on the left and the structure viewer on the right.
+The `examples/` folder in your workspace contains bulk Si, Pt, Cu, Ni and
+3C-SiC, a MoS₂ monolayer and graphene.
 
-- `Read examples/si_bulk.vasp and report its space group and inequivalent sites.`
-- `From examples/pt_bulk.vasp cut a Pt(111) slab with 4 layers and 15 Å vacuum, fix the bottom two layers, and render it.`
-- `Put CO (C end down, 2.0 Å) on the fcc hollow of that slab in a 3×3 cell.`
-- `Match graphene (examples/graphene.vasp) on Ni(111) with strain below 3 % and build the interface.`
+Try these requests in order to build an adsorption model.
 
-Every step calls a MASON tool and writes a file. Each structure the agent renders appears in the viewer pane
-automatically; links in the answers open it as well, and interactive selection pages (interface candidates,
-atoms) open there too. The agent has no shell and cannot write files itself: everything goes through the tools.
+1. `From examples/pt_bulk.vasp, build a four-layer Pt(111) slab with 15 Å of vacuum. Fix the bottom two layers, save it as pt111_4l.vasp and show the structure.`
+2. `Expand pt111_4l.vasp to a 3 × 3 surface cell and show the distinct adsorption sites.`
+3. `Place CO on an fcc hollow site with C facing the surface, 2.0 Å above the top Pt layer. Keep 15 Å of vacuum, check the geometry and show the result.`
+
+You can also analyze a crystal or construct an interface.
+
+- `Read examples/si_bulk.vasp and identify its space group and inequivalent sites.`
+- `Match examples/graphene.vasp to the (111) surface of examples/ni_bulk.vasp with strain below 3% and show the candidate interfaces.`
+
+The agent uses MASON tools to write structure files to the workspace. Rendered
+structures appear in the viewer, where you can also select atoms or compare
+interface candidates. Choose **Settings → Save PNG** to save the current view.
+
+See [PNG export](#png-export) for automated rendering and
+[Modeling parameters and geometry checks](audit.md) for guidance on plane
+counts, site numbering, surface terminations and interface matching.
 
 ## 4. Troubleshooting
 
-- **The model returns 401 or 403**: the API key is wrong, or (for providers with two endpoints) the key belongs to the other endpoint. Run `MASON --test` to see the exact error, or `MASON --setup` to enter them again.
-- **A structure takes minutes**: the model is a long-thinking one; choose a non-thinking tier (see the table above). The MASON tools themselves take well under a second per step.
-- **Windows: the console shows an error and closes**: the batch file keeps the window open (`pause`); read the last lines, they name the service that failed and show the log. A system proxy is not used for the local services since 1.0.1.
-- **The saved workspace is missing, protected or read-only**: MASON tests the folder before starting. A stale saved setting is automatically repaired to `Documents\MASON` (or `~/Documents/MASON`) and reported in the terminal. An invalid explicit `--workspace` path is rejected with a readable error. Drive roots and Windows system/program folders cannot be selected as workspaces.
-- **Something else fails**: the services write to `logs/mason.log` in the configuration folder.
-- **A different model than the one you configured answers**: run `MASON --config`; if the model id is not offered by your provider, the interface falls back to another model. `MASON --setup` validates the model id against the provider's model list.
-- **The page shows "Add project" instead of a conversation**: open the full workbench URL printed in the terminal.
-- **Tool calls time out**: interface matching for large systems (more than 500 atoms) can take longer than two minutes; increase `mcp.structure.timeout` (milliseconds) in `opencode.json`.
-- **The viewer pane is blank**: the viewer runs on port 8931 and falls back to 8932–8941 if that port is taken.
-- **`search_materials` and `get_material` fail with "Materials Project access is not configured"**: run `MASON --setup` and enter a Materials Project API key (free at https://next-materialsproject.org/api). Alternatively set `SEED_MP_DB` to a local snapshot file. All other tools work without either.
-- **The interface does not open, or opens a different application**: another program is using the port. MASON picks the next free port and prints the address; use the address from the terminal (or `MASON --config` shows the ports of the last start).
+| Symptom | What to check |
+|---|---|
+| The model returns 401 or 403 | Run `MASON --test`. Check the API key and whether it belongs to the selected regional endpoint. Use `MASON --setup` to change it. |
+| A different model answers | Compare the model ID in `MASON --config` with the reply from `MASON --test`. Check that your provider offers that ID. |
+| A request takes longer than expected | Check whether the agent is waiting for a model response, a tool result or a selection in the viewer. |
+| A tool call times out | Large interface searches can exceed the default timeout of 120,000 ms. Increase `mcp.structure.timeout` in `opencode.json` and restart MASON. |
+| The browser opens the wrong page or shows “Add project” | Open the full workbench URL printed in the terminal. MASON chooses another port if the default is busy. |
+| The viewer is blank | Check the viewer address printed at startup. Use `MASON --config` to see the ports from the last run. |
+| The Windows console closes | Start `MASON.bat` and read the last lines in the console to identify the service that failed. Local services bypass the system proxy. |
+| MASON cannot write to the workspace | Choose a writable folder with `MASON --workspace DIR`. Avoid drive roots and Windows system or program folders. |
+| Database access is unavailable | Run `MASON --setup` to enter a Materials Project key or set `SEED_MP_DB` to a local snapshot file. |
+| Automated PNG export fails | Check that a local browser supports WebGL and follow the [PNG export instructions](#png-export). |
+
+For other errors, check `logs/mason.log` in the configuration folder.
 
 ## 5. Tool list (39)
 
-Reading and analysis (9): read, inequivalent sites, validate, symmetry, interpolate, convert, render, search database, get entry
-Bulk and molecules (7): supercell, vacancy, molecule, substitute, interstitial, stacking fault, grain boundary
-Surfaces and 2D (15): nanoribbon, nanotube, twist pairs, twisted bilayer, twist matches, bilayer (ZSL), stacking, slab, cap bottom, freeze atoms, vacuum, adsorption sites, adsorbate, passivate, reconstruct
-Interfaces and stacking (4): interface matches, interface, solvent, stack
-Human selection (4): twist pick, select atoms, atom pick, interface pick
+| Task | MCP tools |
+|---|---|
+| Reading and analysis (9) | `read_structure`, `list_inequivalent_sites`, `validate_geometry`, `analyze_symmetry`, `interpolate_structures`, `convert_structure`, `render_structure`, `search_materials`, `get_material` |
+| Bulk structures and molecules (7) | `make_supercell`, `make_vacancy`, `make_molecule`, `substitute_atom`, `make_interstitial`, `make_stacking_fault`, `make_grain_boundary` |
+| Surfaces and low-dimensional structures (15) | `make_nanoribbon`, `make_nanotube`, `list_twist_pairs`, `make_twisted_bilayer`, `list_twist_matches`, `make_twisted_bilayer_zsl`, `make_stacking`, `generate_slab`, `cap_slab_bottom`, `set_selective_dynamics`, `add_vacuum`, `list_adsorption_sites`, `add_adsorbate`, `passivate_surface`, `reconstruct_surface` |
+| Interfaces and stacking (4) | `list_interface_matches`, `make_interface`, `add_solvent`, `stack_structures` |
+| Interactive selection (4) | `read_twist_selection`, `select_atoms`, `read_atom_selection`, `read_interface_selection` |
 
 ## 6. Run from source
 
+Use Python 3.10 or later. For the workbench, make `opencode` available on
+`PATH` or point `MASON_HOME` to the package folder containing `runtime/`.
+From the repository root, run the following commands.
+
 ```bash
-pip install .                  # or pip install -e .
-python launcher/mason.py       # needs opencode on PATH, or MASON_HOME pointing to a directory that contains runtime/
+python -m pip install .
+python launcher/mason.py
 ```
+
+For a different MCP client, install the package and configure the client to
+start `mason-mcp` from that Python environment as a local stdio server.
 
 ## 7. Building MASON.exe on Windows
 
@@ -172,8 +197,9 @@ bundle and builds the same executable automatically.
 
 ## 8. Security notes
 
-All services listen on 127.0.0.1 only; nothing is reachable from other machines. API keys are stored in
-`secrets.json` with owner-only permissions and are passed to the model provider and to the Materials Project only.
+The workbench and viewer listen on `127.0.0.1`. If you choose a hosted model,
+the agent sends requests to that provider. Online crystal searches use the
+Materials Project API. Keep API keys out of shared files and screenshots.
 The macOS app and the Windows executable are not code-signed; both operating systems therefore ask for
 confirmation on the first launch.
 
@@ -187,8 +213,9 @@ specified atoms on white with parallel projection and no cell box, at 1600 × 96
 The PNG and interactive views share 3Dmol.js, the Jmol colors and the ball-and-stick style.
 The default PNG rotation is `-30z,-86x` (a near-side view). Use an empty rotation for a top view.
 Use `repeat=[2,2,1]` to show more cells. These settings leave the input structure unchanged.
-The PNG bond tolerance defaults to 1.10. For CO on Pt(111), use 1.25 to show C–Pt contacts.
-These lines are visual distance cutoffs, not bond-order calculations.
+The default `bond_tolerance` is 1.10. For CO on Pt(111), set `bond_tolerance=1.25`
+to show C–Pt contacts. The viewer draws connections using a distance cutoff.
+It does not calculate bond orders.
 
 Automated export runs a local Chrome, Edge or Chromium browser in headless mode with WebGL.
 Set `MASON_BROWSER` to the browser executable if it is outside the usual locations.

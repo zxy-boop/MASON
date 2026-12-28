@@ -1,65 +1,73 @@
 # MASON — Materials Atomistic Structure builder Operated in Natural language
 
-MASON is a toolkit of 39 deterministic structure-building tools for first-principles
-calculations, exposed to a language-model agent through the Model Context Protocol (MCP).
-You describe the structure you need in natural language; the agent calls the MASON tools
-step by step, every step is written to disk with a validation report, and the result opens
-in the structure viewer next to the conversation.
+MASON lets you build and inspect atomistic structures for first-principles calculations
+by describing what you need in natural language. A language-model agent uses the
+Model Context Protocol (MCP) to call 39 deterministic tools for structure construction,
+analysis and visualization.
 
-## Download
+For example, try this request with the sample Pt structure in the workbench.
 
-Ready-to-run packages (each bundles its own Python runtime, the MASON tools, the agent
-front end and the structure viewer) are on the
-[Releases](https://github.com/zxy-boop/MASON/releases) page:
+> From `examples/pt_bulk.vasp`, build a four-layer Pt(111) slab with 15 Å of vacuum.
+> Fix the bottom two layers, check the geometry and show the structure.
 
-| Platform | File |
+You can inspect the slab in the viewer next to the conversation and ask the agent
+to modify it. MASON saves the structure files in your workspace.
+
+## Download and setup
+
+Choose a package from [GitHub Releases](https://github.com/zxy-boop/MASON/releases/latest).
+Each package includes the MASON tools, a Python runtime, OpenCode and the structure viewer.
+
+| Platform | Package |
 |---|---|
-| macOS (Apple Silicon) | `MASON-1.0.4-macos-arm64.dmg` |
-| Windows 10/11 (x64), portable | `MASON-1.0.4-windows-x64.zip` |
-| Linux (x64) | `MASON-1.0.4-linux-x64.tar.gz` |
+| macOS (Apple Silicon) | Disk image (`.dmg`) |
+| Windows 10/11 (x64) | Installer (`.exe`) or portable archive (`.zip`) |
+| Linux (x64) | Compressed archive (`.tar.gz`) |
 
-SHA-256 checksums are listed in `SHA256SUMS.txt` attached to each release.
+Open MASON, connect a language model and choose a workspace. A Materials Project
+API key is optional and only needed for online crystal searches and downloads.
+To verify a download, compare its SHA-256 checksum with the entry in `SHA256SUMS.txt`.
+
+## What you can do
+
+| Task | Examples |
+|---|---|
+| Read and analyze structures | Convert formats, identify inequivalent sites, determine space groups and check geometry. |
+| Build crystals and molecules | Create supercells, molecules, point defects, stacking faults and grain boundaries. |
+| Model surfaces and adsorption | Cut slabs, set the vacuum thickness, fix atomic layers, passivate a surface and place adsorbates. |
+| Construct low-dimensional structures | Build nanoribbons, nanotubes, twisted bilayers and other layered structures. |
+| Match interfaces | Compare candidate supercells by strain and atom count, then select a match and build the interface. |
+
+Use the interactive viewer to select atoms, rotate a structure or save the current
+view with **Settings → Save PNG**. For automated [PNG export](docs/README.md#png-export),
+MASON uses a local installation of Chrome, Edge or Chromium with WebGL.
 
 ## Documentation
 
-- [User manual](docs/README.md): installation, first-run setup (model provider and
-  Materials Project key), usage, troubleshooting, the full tool list, and running from source.
-- [Getting started](docs/tutorial.html): the three-step tutorial shown on the first launch.
+- [User manual](docs/README.md) covers installation, model setup, example requests, the tool list and troubleshooting.
+- [Getting started](docs/tutorial.html) walks through three requests using the sample structures. Open the HTML file in a browser.
+- [Modeling parameters and geometry checks](docs/audit.md) explains layer counts, site numbering, interface selection and validation.
 
 ## Run from source
 
+From the repository root, use Python 3.10 or later to install the toolkit.
+
 ```bash
-pip install .                  # or pip install -e .
-python launcher/mason.py       # needs opencode on PATH, or MASON_HOME pointing to a directory that contains runtime/
+python -m pip install .
 ```
 
-## Tools
+To launch the workbench, make `opencode` available on your `PATH` or set
+`MASON_HOME` to the package directory containing `runtime/`. Then run
+`python launcher/mason.py`.
 
-- Reading and analysis (9): read, inequivalent sites, validate, symmetry, interpolate, convert, render, search database, get entry
-- Bulk and molecules (7): supercell, vacancy, molecule, substitute, interstitial, stacking fault, grain boundary
-- Surfaces and 2D (15): nanoribbon, nanotube, twist pairs, twisted bilayer, twist matches, bilayer (ZSL), stacking, slab, cap bottom, freeze atoms, vacuum, adsorption sites, adsorbate, passivate, reconstruct
-- Interfaces and stacking (4): interface matches, interface, solvent, stack
-- Human selection (4): twist pick, select atoms, atom pick, interface pick
+To use the tools with another MCP client, set its local server command to
+`mason-mcp` from the same Python environment.
 
 ## Citation
 
-If you use MASON in your research, please cite:
-
-> X. Zhang, J. Li, B. Shao, B. Yang, Z. Liu, W. Wang, MASON: Materials Atomistic Structure
-> builder Operated in Natural language, *Computational Materials Science* (submitted).
-
-See [CITATION.cff](CITATION.cff) for a machine-readable citation.
+If you use MASON in your research, please cite the software using the metadata in
+[CITATION.cff](CITATION.cff).
 
 ## License
 
-MASON is released under the [MIT License](LICENSE).
-
-## Changes in 1.0.4
-
-The viewer and PNG export now use the same bundled 3Dmol.js ball-and-stick style.
-Choose **Settings → Save PNG** to keep the current view. Automated PNG export
-uses local Chrome, Edge or Chromium. See the [export guide](docs/README.md#png-export).
-
-## Changes in 1.0.3
-
-See [behavior changes and regression tests](docs/audit.md) before reproducing earlier results.
+MASON is available under the [MIT License](LICENSE).
